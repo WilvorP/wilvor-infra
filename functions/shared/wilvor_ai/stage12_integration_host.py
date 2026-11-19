@@ -15,10 +15,14 @@ Two paths stay separate:
   E reconciles the objects those calls actually returned. Agent F
   renders through the existing MA5 policy and renderer.
 
-Agent C's keyed read and Agent D's native Live Ops tools do not share
-an adapter. The receipt is not installed as a Live Ops handler or as
-``OperationalTables``. Both still run from the consumed attempt, and
-the missing adapter is reported as a blocked seam.
+On the sealed Live Ops path, the host replaces the runtime handlers
+with ``Stage12LiveOpsToolAdapter``. The native specialist calls that
+handler with a ``LiveOpsCall``. The handler calls Agent C for
+``get_aircraft_operational_context``. Agent E receives the receipt
+that call produced. The host does not read Live Ops before the
+specialist and then attach the receipt. Every other Live Ops tool is
+a typed refusal. The Agent A DENY path still performs no ledger write,
+no source read, and no specialist call. This is not production authority.
 """
 
 from __future__ import annotations
@@ -118,6 +122,11 @@ from wilvor_ai.stage12_ingress_principal import (
     Stage12IngressPrincipalResult,
     Stage12PrincipalPolicyHandoff,
 )
+from wilvor_ai.stage12_live_ops_tool_adapter import (
+    WIRED_LIVE_OPS_TOOL,
+    Stage12LiveOpsToolAdaptation,
+    Stage12LiveOpsToolAdapter,
+)
 from wilvor_ai.stage12_scoped_read import (
     PRODUCTION_STAGE12_SCOPED_READ_ENABLED,
     SOURCE_AUTHENTICATION_ENABLED,
@@ -135,17 +144,21 @@ from wilvor_ai.stage12_specialist_orchestration import (
 
 STAGE12_INTEGRATION_HOST_SCHEMA_VERSION = "wilvor.ai.stage12.integration_host.v1"
 SCOPED_READ_TO_NATIVE_TOOL_SEAM = "scoped_read_not_a_live_ops_tool_adapter"
+SCOPED_READ_EXECUTED_BY_NATIVE_TOOL = "scoped_read_executed_by_native_live_ops_tool"
 INGRESS_SINGLE_INVOCATION_SEAM = "ingress_binds_one_selected_invocation"
 SCOPED_READ_TO_NATIVE_TOOL_SEAM_DETAIL = (
-    "Stage12ScopedRead.execute returns a ReadReceiptCandidate from "
-    "Sprint3CScopedReadPort. Stage12SpecialistOrchestrator.execute accepts "
-    "Sprint3CLiveOpsRuntimeInjection with a provider, tables, and optional "
-    "handlers. No existing adapter installs that receipt, or a "
-    "Stage12ScopedReadResult, as a Live Ops handler or as OperationalTables. "
-    "The host does not pass the receipt into the native runtime."
+    "The native Live Ops call did not execute Stage12ScopedRead. "
+    "The host does not attach an independent receipt, and it does not "
+    "treat a separate Agent C call as the specialist's tool result."
+)
+SCOPED_READ_EXECUTED_BY_NATIVE_TOOL_DETAIL = (
+    "LiveOpsSpecialist.run dispatched get_aircraft_operational_context "
+    "to the injected handler. The handler called Stage12ScopedRead.execute. "
+    "The ToolResult was built from that receipt, and Agent E received "
+    "the same Stage12ScopedReadResult."
 )
 
-_LIVE_OPS_TOOL = "get_aircraft_operational_context"
+_LIVE_OPS_TOOL = WIRED_LIVE_OPS_TOOL
 _MAX_LEASE_SECONDS = 120
 
 
@@ -240,6 +253,7 @@ class Stage12NonproductionIntegrationResult:
     fresh_consumption: bool
     live_ops_native_invoked: bool
     composition_completed: bool
+    tool_adaptations: tuple[Stage12LiveOpsToolAdaptation, ...] = ()
     scoped_read_fed_native_tools: bool = False
     production_grant_issued: bool = False
     claims_admitted: bool = False
@@ -249,13 +263,17 @@ class Stage12NonproductionIntegrationResult:
     def __post_init__(self) -> None:
         if self.schema_version != STAGE12_INTEGRATION_HOST_SCHEMA_VERSION:
             _fail("invalid_schema_version")
-        if self.scoped_read_fed_native_tools or self.production_grant_issued or self.claims_admitted:
+        if any(type(item) is not Stage12LiveOpsToolAdaptation for item in self.tool_adaptations):
+            _fail("invalid_live_ops_tool_adaptation")
+        if self.production_grant_issued or self.claims_admitted:
             _fail("execution_not_granted")
         if self.execution_authority is not MasterRouteExecutionAuthority.DENIED:
             _fail("execution_authority_not_granted")
         if self.source_authenticity is not MasterSourceAuthenticity.NOT_ESTABLISHED:
             _fail("source_authenticity_not_established")
-        if self.scoped_read_to_native_tool_seam.blocked is not True:
+        if self.scoped_read_fed_native_tools:
+            self._require_native_read()
+        elif self.scoped_read_to_native_tool_seam.blocked is not True:
             _fail("scoped_read_not_a_live_ops_tool_adapter")
         if self.response is not None and self.response.claims_admitted is not False:
             _fail("operational_claim_not_admitted")
@@ -264,6 +282,25 @@ class Stage12NonproductionIntegrationResult:
                 _fail("invalid_stage12_disposition")
             if not self.live_ops_native_invoked or self.response is None or not self.reconciliations:
                 _fail("invalid_stage12_disposition")
+
+    def _require_native_read(self) -> None:
+        seam = self.scoped_read_to_native_tool_seam
+        if seam.blocked is not False or seam.code != SCOPED_READ_EXECUTED_BY_NATIVE_TOOL:
+            _fail("scoped_read_not_a_live_ops_tool_adapter")
+        if not self.live_ops_native_invoked:
+            _fail("scoped_read_not_a_live_ops_tool_adapter")
+        connected = False
+        for item in self.tool_adaptations:
+            read = item.read
+            if item.blocked or read is None or read.refusal is not None or read.adapter_invoked is not True:
+                continue
+            if not any(read is candidate for candidate in self.reads):
+                continue
+            if item.tool_result.tool_call_id != read.receipt.tool_call_id:
+                continue
+            connected = True
+        if not connected:
+            _fail("scoped_read_not_a_live_ops_tool_adapter")
 
     def __bool__(self) -> bool:
         return False
@@ -532,7 +569,7 @@ class Stage12IntegrationHost:
                 callsign_aircraft_ids,
             )
 
-        reads = self._reads(
+        other_reads = self._reads(
             sealed,
             read_client,
             observation_utc,
@@ -545,16 +582,36 @@ class Stage12IntegrationHost:
             request_planning_session_id=None,
             now_utc=self._now_utc,
             callsign_aircraft_ids=callsign_aircraft_ids,
+            include_live_ops=False,
+        )
+        runtime, tool_adapter = self._bind_live_ops_runtime(
+            sealed,
+            live_ops_runtime,
+            read_client,
+            observation_utc,
+            evaluation_utc,
+            population_entity_ids,
+            callsign_aircraft_ids,
         )
         report, specialist_attempted, native_invoked, failure = self._dispatch(
             sealed,
-            live_ops_runtime,
+            runtime,
             decision_catalog,
             now_utc=self._now_utc,
             stale=False,
         )
+        adaptations = () if tool_adapter is None else tool_adapter.adaptations
+        reads = other_reads + tuple(item.read for item in adaptations if item.read is not None)
         if failure is not None:
-            return self._stopped(sealed, seam, failure_code=failure, fresh=True, reads=reads, specialist_attempted=specialist_attempted)
+            return self._stopped(
+                sealed,
+                seam,
+                failure_code=failure,
+                fresh=True,
+                reads=reads,
+                specialist_attempted=specialist_attempted,
+                tool_adaptations=adaptations,
+            )
         reconciliations, response = self._join(
             sealed,
             reads,
@@ -567,6 +624,7 @@ class Stage12IntegrationHost:
             caller_risk_label,
             caller_impact_count,
             caller_verified_zero,
+            adaptations,
         )
         completed = (
             report is not None
@@ -575,6 +633,7 @@ class Stage12IntegrationHost:
             and bool(reconciliations)
             and all(item.consume.fresh_consumption for item in sealed)
         )
+        fed = _native_read_connected(adaptations, reads, native_invoked)
         return Stage12NonproductionIntegrationResult(
             schema_version=STAGE12_INTEGRATION_HOST_SCHEMA_VERSION,
             failure_code=None if completed or report is not None else "specialist_not_invoked",
@@ -583,12 +642,14 @@ class Stage12IntegrationHost:
             orchestration=report,
             reconciliations=reconciliations,
             response=response,
-            scoped_read_to_native_tool_seam=seam,
+            scoped_read_to_native_tool_seam=_connected_tool_seam() if fed else seam,
             specialist_attempted=specialist_attempted,
             read_adapter_invoked=any(item.adapter_invoked for item in reads),
             fresh_consumption=True,
             live_ops_native_invoked=native_invoked,
             composition_completed=completed,
+            tool_adaptations=adaptations,
+            scoped_read_fed_native_tools=fed,
         )
 
     def replay_sealed(self, sealed: Stage12SealedLocalAttempt) -> Stage12ConsumedAttemptOutcome:
@@ -862,6 +923,7 @@ class Stage12IntegrationHost:
         request_planning_session_id: str | None,
         now_utc: str,
         callsign_aircraft_ids: frozenset[str] = frozenset(),
+        include_live_ops: bool = True,
     ) -> tuple[Stage12ScopedReadResult, ...]:
         if read_client is None:
             return ()
@@ -874,7 +936,10 @@ class Stage12IntegrationHost:
         results: list[Stage12ScopedReadResult] = []
         for item in sealed_attempts:
             step = self._step(item.step_id)
-            if item.attempt is None or step.invocation.specialist not in {
+            specialist = step.invocation.specialist
+            if specialist is MasterSpecialist.LIVE_OPS and not include_live_ops:
+                continue
+            if item.attempt is None or specialist not in {
                 MasterSpecialist.LIVE_OPS,
                 MasterSpecialist.HISTORICAL_ANALYTICS,
             }:
@@ -984,10 +1049,14 @@ class Stage12IntegrationHost:
         caller_risk_label: str | None,
         caller_impact_count: int | None,
         caller_verified_zero: bool,
+        adaptations: tuple[Stage12LiveOpsToolAdaptation, ...] = (),
     ) -> tuple[tuple[Stage12EvidenceReconciliation, ...], Stage12GroundedResponse | None]:
         if report is None:
             return (), None
         by_read = {item.receipt.invocation_id: item for item in reads if item.receipt.invocation_id}
+        expected_tool_call = {
+            id(item.read): item.tool_call_id for item in adaptations if item.read is not None
+        }
         reconciliations: list[Stage12EvidenceReconciliation] = []
         provenance: list[Stage12EvidenceProvenance] = []
         for outcome in report.steps:
@@ -1008,6 +1077,7 @@ class Stage12IntegrationHost:
                         caller_risk_label=caller_risk_label,
                         caller_impact_count=caller_impact_count,
                         caller_verified_zero=caller_verified_zero,
+                        expected_tool_call_id=None if read is None else expected_tool_call.get(id(read)),
                     )
                 )
             )
@@ -1223,6 +1293,7 @@ class Stage12IntegrationHost:
         fresh: bool,
         reads: tuple[Stage12ScopedReadResult, ...] = (),
         specialist_attempted: bool = False,
+        tool_adaptations: tuple[Stage12LiveOpsToolAdaptation, ...] = (),
     ) -> Stage12NonproductionIntegrationResult:
         return Stage12NonproductionIntegrationResult(
             schema_version=STAGE12_INTEGRATION_HOST_SCHEMA_VERSION,
@@ -1238,6 +1309,7 @@ class Stage12IntegrationHost:
             fresh_consumption=fresh and all(item.consume.fresh_consumption for item in sealed),
             live_ops_native_invoked=False,
             composition_completed=False,
+            tool_adaptations=tool_adaptations,
         )
 
     def _step(self, step_id: str) -> MasterRouteStepPlan:
@@ -1245,6 +1317,60 @@ class Stage12IntegrationHost:
         if len(matches) != 1:
             _fail("invocation_not_in_plan")
         return matches[0]
+
+
+    def _bind_live_ops_runtime(
+        self,
+        sealed: tuple[Stage12SealedLocalAttempt, ...],
+        live_ops_runtime: Sprint3CLiveOpsRuntimeInjection | None,
+        read_client: object | None,
+        observation_utc: str,
+        evaluation_utc: str,
+        population_entity_ids: frozenset[str],
+        callsign_aircraft_ids: frozenset[str],
+    ) -> tuple[Sprint3CLiveOpsRuntimeInjection | None, Stage12LiveOpsToolAdapter | None]:
+        """Install Agent C as the native handler. Do not read before dispatch."""
+
+        if live_ops_runtime is None or read_client is None or not population_entity_ids:
+            return live_ops_runtime, None
+        live = tuple(
+            item
+            for item in sealed
+            if item.attempt is not None
+            and self._step(item.step_id).invocation.specialist is MasterSpecialist.LIVE_OPS
+        )
+        if len(live) != 1 or live[0].attempt is None:
+            return live_ops_runtime, None
+        adapter = Stage12LiveOpsToolAdapter(
+            live[0].attempt,
+            read_client,
+            now_utc=self._now_utc,
+            observation_utc=observation_utc,
+            evaluation_utc=evaluation_utc,
+            population_entity_ids=population_entity_ids,
+            region_scope=self._region_scope,
+            callsign_aircraft_ids=callsign_aircraft_ids,
+            cancelled=live_ops_runtime.cancelled,
+        )
+        return replace(live_ops_runtime, handlers=adapter.handlers()), adapter
+
+
+def _native_read_connected(
+    adaptations: tuple[Stage12LiveOpsToolAdaptation, ...],
+    reads: tuple[Stage12ScopedReadResult, ...],
+    native_invoked: bool,
+) -> bool:
+    if not native_invoked:
+        return False
+    for item in adaptations:
+        read = item.read
+        if item.blocked or read is None or read.refusal is not None or read.adapter_invoked is not True:
+            continue
+        if item.tool_result.tool_call_id != read.receipt.tool_call_id:
+            continue
+        if any(read is candidate for candidate in reads):
+            return True
+    return False
 
 
 def _native_tool_seam() -> Stage12IntegrationSeam:
@@ -1255,7 +1381,16 @@ def _native_tool_seam() -> Stage12IntegrationSeam:
     )
 
 
+def _connected_tool_seam() -> Stage12IntegrationSeam:
+    return Stage12IntegrationSeam(
+        code=SCOPED_READ_EXECUTED_BY_NATIVE_TOOL,
+        blocked=False,
+        detail=SCOPED_READ_EXECUTED_BY_NATIVE_TOOL_DETAIL,
+    )
+
+
 __all__ = [
+    "SCOPED_READ_EXECUTED_BY_NATIVE_TOOL",
     "SCOPED_READ_TO_NATIVE_TOOL_SEAM",
     "STAGE12_INTEGRATION_HOST_SCHEMA_VERSION",
     "Stage12DeniedAuthorityResult",

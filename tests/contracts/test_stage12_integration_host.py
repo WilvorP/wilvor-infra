@@ -78,6 +78,7 @@ from wilvor_ai.stage12_grounded_response import (
 from wilvor_ai.stage12_ingress_principal import open_stage12_ingress_principal_port
 from wilvor_ai.stage12_integration_host import (
     INGRESS_SINGLE_INVOCATION_SEAM,
+    SCOPED_READ_EXECUTED_BY_NATIVE_TOOL,
     SCOPED_READ_TO_NATIVE_TOOL_SEAM,
     Stage12IntegrationHost,
     production_boundaries,
@@ -340,32 +341,27 @@ def _tools(*calls):
     return LiveOpsModelDecision(kind=LiveOpsModelDecisionKind.TOOL_CALLS, tool_calls=proposed)
 
 
-def _network_from_turn(turn):
-    from wilvor_ai.live_ops_claims import (
-        LiveOpsCountMetric,
-        LiveOpsCountMode,
-        LiveOpsExecutedScope,
-        ScopedCountClaim,
-    )
+def _coverage_from_turn(turn):
+    from wilvor_ai.live_ops_claims import CoverageLimitationClaim, LiveOpsLimitationCode
 
     projection = turn.tool_results[-1]
     return LiveOpsModelDecision(
         kind=LiveOpsModelDecisionKind.FINAL_CLAIMS,
         claims=(
-            ScopedCountClaim(
+            CoverageLimitationClaim(
                 tool_call_id=projection.tool_call_id,
                 tool_name=projection.tool_name,
-                metric=LiveOpsCountMetric.NETWORK_AIRCRAFT_COUNT,
-                mode=LiveOpsCountMode.EXACT_RETURNED_SET,
-                value=projection.data["current_aircraft_count"],
-                scope=LiveOpsExecutedScope(),
+                code=LiveOpsLimitationCode.FRESHNESS_NOT_ESTABLISHED,
             ),
         ),
     )
 
 
 def _success_script():
-    return [_tools(("get_observed_network_state", {})), _network_from_turn]
+    return [
+        _tools(("get_aircraft_operational_context", {"aircraft_id": "AC1"})),
+        _coverage_from_turn,
+    ]
 
 
 def _configuration():
@@ -624,12 +620,12 @@ def _runtime(provider, log=None) -> Sprint3CLiveOpsRuntimeInjection:
 
 def _aircraft_client(**item: object):
     payload = {
-        "aircraft_id": "AC1",
+        "aircraft_id": "ac1",
         "source_version": "aircraft-v1",
         "observed_at_utc": OBSERVED,
     }
     payload.update(item)
-    return bind_offline_aws_read_client(get_items={("aircraft", "AC1"): payload})
+    return bind_offline_aws_read_client(get_items={("aircraft", "ac1"): payload})
 
 
 def _closed_response(response) -> None:
@@ -681,7 +677,7 @@ def test_sealed_local_attempt_is_consumed_once_and_is_not_a_production_grant():
         read_client=_aircraft_client(),
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
     )
     sealed = result.sealed_attempts[0]
     assert sealed.deny_outcome.disposition is Stage12AttemptDisposition.BLOCKED
@@ -699,9 +695,9 @@ def test_sealed_local_attempt_is_consumed_once_and_is_not_a_production_grant():
     assert parsed.establishes_authority is False
     assert parsed.execution_permitted is False
     assert "transact_write_items" in client.operations
-    assert result.scoped_read_fed_native_tools is False
-    assert result.scoped_read_to_native_tool_seam.code == SCOPED_READ_TO_NATIVE_TOOL_SEAM
-    assert result.scoped_read_to_native_tool_seam.blocked is True
+    assert result.scoped_read_fed_native_tools is True
+    assert result.scoped_read_to_native_tool_seam.code == SCOPED_READ_EXECUTED_BY_NATIVE_TOOL
+    assert result.scoped_read_to_native_tool_seam.blocked is False
 
 
 def test_authorized_read_keeps_receipt_identity_and_source_metadata():
@@ -714,7 +710,7 @@ def test_authorized_read_keeps_receipt_identity_and_source_metadata():
         read_client=_aircraft_client(region="California", hazard_text="SIGMET California"),
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         caller_region_text="California SIGMET",
         caller_impact_count=4,
         caller_risk_label="LOW",
@@ -765,7 +761,7 @@ def test_complete_nonproduction_live_ops_path_uses_stage12_components():
         read_client=_aircraft_client(),
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         proposed_claims=(
             Stage12ClaimCandidate(
                 claim_id="claim-count",
@@ -777,9 +773,10 @@ def test_complete_nonproduction_live_ops_path_uses_stage12_components():
     )
     assert result.composition_completed is True
     assert result.live_ops_native_invoked is True
-    assert result.scoped_read_fed_native_tools is False
+    assert result.scoped_read_fed_native_tools is True
+    assert result.scoped_read_to_native_tool_seam.code == SCOPED_READ_EXECUTED_BY_NATIVE_TOOL
     assert provider.requests
-    assert log
+    assert log == []
     report = result.orchestration
     assert report is not None
     outcome = report.steps[0]
@@ -802,14 +799,15 @@ def test_duplicate_attempt_does_not_dispatch_twice():
     host, client, port = _integration(_live())
     provider = FakeProvider(_success_script())
     runtime = _runtime(provider)
+    read_client = _aircraft_client()
     result = host.run_nonproduction_live_ops(
         port,
         _material(host._record),
         live_ops_runtime=runtime,
-        read_client=_aircraft_client(),
+        read_client=read_client,
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
     )
     calls = len(provider.requests)
     writes = client.operations.count("transact_write_items")
@@ -821,6 +819,7 @@ def test_duplicate_attempt_does_not_dispatch_twice():
     code = host.reject_second_dispatch(result.sealed_attempts, runtime)
     assert code == "duplicate_dispatch"
     assert len(provider.requests) == calls
+    assert read_client.operations == ["get_item"]
 
 
 def test_stale_fence_prevents_read_and_specialist_execution():
@@ -834,7 +833,7 @@ def test_stale_fence_prevents_read_and_specialist_execution():
         read_client=read_client,
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         present_stale_fence=True,
     )
     assert result.failure_code == "stale_fence"
@@ -857,7 +856,7 @@ def test_canceled_and_expired_attempts_do_not_execute():
         read_client=read_client,
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         cancel_before_execution=True,
     )
     assert cancelled.failure_code == "CANCELED"
@@ -876,7 +875,7 @@ def test_canceled_and_expired_attempts_do_not_execute():
         read_client=expired_read,
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         execute_after_deadline=True,
     )
     assert expired.failure_code == "deadline_expired"
@@ -932,7 +931,7 @@ def test_mismatched_request_and_session_fail_closed():
         read_client=identity_read,
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
     )
     before = len(identity_read.operations)
     foreign = identity_host.read_with_foreign_identity(
@@ -940,7 +939,7 @@ def test_mismatched_request_and_session_fail_closed():
         identity_read,
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         foreign_master_request_id="master-req-other",
     )
     assert foreign.refusal is Stage12ReadRefusal.IDENTITY_MISMATCH
@@ -1027,7 +1026,7 @@ def test_conflicting_specialist_evidence_produces_no_factual_conclusion():
         read_client=_aircraft_client(),
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
     )
     assert blocked.failure_code == INGRESS_SINGLE_INVOCATION_SEAM
     assert blocked.sealed_attempts == ()
@@ -1046,7 +1045,7 @@ def test_conflicting_specialist_evidence_produces_no_factual_conclusion():
             read_client=_aircraft_client(),
             observation_utc=OBSERVED,
             evaluation_utc=EVALUATION,
-            population_entity_ids=frozenset({"AC1"}),
+            population_entity_ids=frozenset({"ac1"}),
             provenance=(
                 Stage12EvidenceProvenance(
                     evidence_ref=invocation_id,
@@ -1099,7 +1098,7 @@ def test_provider_failure_and_missing_evidence_are_preserved():
         read_client=empty,
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         proposed_claims=(
             Stage12ClaimCandidate(
                 claim_id="claim-missing-zero",
@@ -1112,8 +1111,9 @@ def test_provider_failure_and_missing_evidence_are_preserved():
     assert provider.requests
     assert result.orchestration is not None
     assert result.orchestration.steps[0].disposition is Stage12StepDisposition.LIVE_OPS_PROVIDER_FAILED
-    assert result.reads[0].verified_zero is False
-    assert result.reads[0].population is not PagePopulation.OBSERVED_PAGE
+    assert result.reads == ()
+    assert empty.operations == []
+    assert result.scoped_read_fed_native_tools is False
     assert result.response is not None
     assert result.response.verified_zero_minted is False
     assert result.response.aircraft_count_admitted is False
@@ -1210,6 +1210,69 @@ def test_production_flags_remain_disabled():
         issue_production_execution_grant()
 
 
+def test_native_tool_call_executes_agent_c_and_agent_e_uses_that_receipt():
+    host, _ledger, port = _integration(_live())
+    order: list[str] = []
+
+    class OrderingProvider(FakeProvider):
+        def complete(self, turn):
+            order.append("provider")
+            return super().complete(turn)
+
+    provider = OrderingProvider(_success_script())
+    log: list[object] = []
+    read_client = bind_offline_aws_read_client(
+        get_items={
+            ("aircraft", "ac1"): {
+                "aircraft_id": "ac1",
+                "source_version": "aircraft-v1",
+                "observed_at_utc": OBSERVED,
+                "region": "California",
+                "hazard_text": "SIGMET California",
+            }
+        },
+        on_call=lambda: order.append("dynamodb"),
+    )
+    runtime = Sprint3CLiveOpsRuntimeInjection(
+        provider=provider,
+        tables=object(),
+        now_epoch=fixtures.NOW,
+        handlers=RecordingFakeHandlers(log),
+        tool_call_id_factory=_ids(),
+    )
+    result = host.run_nonproduction_live_ops(
+        port,
+        _material(host._record),
+        live_ops_runtime=runtime,
+        read_client=read_client,
+        observation_utc=OBSERVED,
+        evaluation_utc=EVALUATION,
+        population_entity_ids=frozenset({"ac1"}),
+    )
+    assert order == ["provider", "dynamodb", "provider"]
+    assert log == []
+    assert read_client.operations == ["get_item"]
+    assert result.scoped_read_fed_native_tools is True
+    assert result.scoped_read_to_native_tool_seam.blocked is False
+    adaptation = result.tool_adaptations[0]
+    assert adaptation.blocked is False
+    assert adaptation.read is result.reads[0]
+    assert adaptation.tool_result.tool_call_id == "tool-1"
+    assert adaptation.read.receipt.tool_call_id == "tool-1"
+    assert result.reconciliations[0].receipt is adaptation.read.receipt
+    assert provider.requests[1].tool_results[0].tool_call_id == "tool-1"
+    rendered = adaptation.tool_result.to_dict()
+    assert rendered["data"]["found"] is True
+    assert rendered["data"]["aircraft"] == {"aircraft_id": "ac1"}
+    assert "aircraft_is_current" not in rendered["data"]
+    assert "encounters" not in rendered["data"]
+    assert "California" not in str(rendered)
+    assert "SIGMET" not in str(rendered)
+    assert "latitude" not in str(rendered)
+    assert result.response is not None
+    _closed_response(result.response)
+
+
 def test_evidence_join_preserves_closed_master_semantics():
     host, _client, port = _integration(_live())
     result = host.run_nonproduction_live_ops(
@@ -1219,7 +1282,7 @@ def test_evidence_join_preserves_closed_master_semantics():
         read_client=_aircraft_client(),
         observation_utc=OBSERVED,
         evaluation_utc=EVALUATION,
-        population_entity_ids=frozenset({"AC1"}),
+        population_entity_ids=frozenset({"ac1"}),
         caller_verified_zero=True,
         caller_region_text="California",
     )
