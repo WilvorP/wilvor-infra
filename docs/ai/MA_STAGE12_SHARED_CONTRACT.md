@@ -4,6 +4,8 @@ Schema: `wilvor.ai.stage12.shared_contract.v1`
 
 Status: architecture and contract freeze for six parallel implementation agents. This document does not authorize production execution, grant issuance, source authentication, or a factual Master answer.
 
+Section 19 is an additive amendment, schema `wilvor.ai.stage12.shared_contract.amendment.nonproduction_multi_invocation.v1`. Sections 1–18 remain in force. Section 19 names the only future shared-module edits this amendment authorizes. It does not change a closed flag, a public signature, or CP7.
+
 Inspection baseline: `ai/stage12-integration` at `8c8a4b2`. The freeze was taken from the current Python and Terraform in that tree. `functions/shared/wilvor_ai/SPRINT3C_SHARED_INTEGRATION_CONTRACT.md` remains the I1–I8 freeze. `functions/shared/wilvor_ai/MA5_MA7_INTERFACE_CONTRACT.md` remains the MA5/MA6/MA7 shared-interface freeze. Where a later sprint module disagrees with those contracts, this document records the disagreement and leaves it unresolved. It does not pick a new trust boundary.
 
 Stage 1 is MA6 trusted execution plus MA3 native specialist orchestration (Agents A–D). Stage 2 is MA4 authenticated evidence and reconciliation plus MA5 grounded response (Agents E–F). MA1 contracts and MA2 `authorize_route` stay upstream inputs. MA7 stays the existing offline safety handoff. No seventh implementation agent is created.
@@ -831,3 +833,170 @@ No agent flips these. CP8 is a separate review.
 | F. Grounded response | Yes. Existing renderer and fixed sentences | No. `claims_admitted` stays false |
 
 All six agents can launch at the same time. None of the six is ready for production. The parallel phase leaves authentication, ledger fencing, read scope, geographic claims, and aviation-evidence rules at their current closed settings.
+
+## 19. Stage 12 — Nonproduction Multi-Invocation Membership Extension
+
+Schema: `wilvor.ai.stage12.shared_contract.amendment.nonproduction_multi_invocation.v1`
+
+Status: contract amendment only. This section authorizes a later implementation. It does not implement that change, and it does not authorize production execution, production grant issuance, source authentication, or a factual Master answer.
+
+### 19.1 Reason
+
+`MasterRoutePlan` already retains up to `MAX_ROUTE_STEPS` (4) planned invocations, and at most `MAX_DECISION_STEPS` (1) Decision step. `MasterPlanningSessionRegistry.associate_invocation` and `NonproductionIngressPolicyPort.bind` select one invocation object. A second original plan member raises `multiple_invocations_rejected` or `wrong_invocation` before a proof is admitted and before a local-harness grant is consumed.
+
+The current Stage 12 scheduler records that second step as `BLOCKED_AUTHORIZATION`. That behavior stays correct until the methods in this section exist. This amendment does not treat the existing block as a defect in the production controls.
+
+### 19.2 What this amendment changes, and what it leaves frozen
+
+Sections 1–18 stay as written. In particular:
+
+- Section 4 still freezes every shared module for every purpose other than the future additive edits named below.
+- Section 5 still defines `Stage12IngressPrincipalPort.evaluate` as the one-invocation handoff. That method stays one-invocation.
+- Section 13 CP7 stays the original single-invocation vertical slice: one `invocation_id` through principal, grant, fence, Live Ops `run`, scoped read, MA4, and MA5. CP7 is not this extension and is not replaced by it.
+- Sections 16 and 17 stay in force. B1, B2, and B3 stay unresolved. This amendment does not add an authenticity member, an `ADMITTED` status, or a factual response state.
+
+The only future implementation this amendment authorizes is an additive, nonproduction membership and bind path in these modules:
+
+| Module | Future change |
+| --- | --- |
+| `functions/shared/wilvor_ai/master_planning_session.py` | Add the two methods in section 19.3. Do not change `associate_invocation` or `selected_invocation` |
+| `functions/shared/wilvor_ai/master_host_ingress_policy_integration.py` | Add `bind_retained_member`. Do not change `bind` or `present_again` |
+| `functions/shared/wilvor_ai/sprint3c_ingress_principal.py` | Add `evaluate_retained_member`. Do not change `evaluate` |
+| `functions/shared/wilvor_ai/stage12_ingress_principal.py` | Add `evaluate_retained_member`. Do not change `evaluate` |
+| `functions/shared/wilvor_ai/stage12_multistep_orchestration.py` | Call the new membership API from the multi-step scheduler only |
+| `functions/shared/wilvor_ai/stage12_integration_host.py` | Call the new Stage 12 evaluate method from `run_nonproduction_multistep` only |
+
+`run_nonproduction_live_ops` stays on `evaluate` and `bind`. No existing single-invocation method becomes a multi-invocation method by default, by an optional flag, or by a silent change of rejection behavior.
+
+The only authorized callers of the new methods are `stage12_multistep_orchestration.py` and `stage12_integration_host.py`. `bind_retained_member` does not observe specialist outcomes. The dependency gate in section 19.4 is therefore an obligation on those callers, and section 19.6 case 12 is the check that a dependent received no proof and no grant. A caller outside those two modules is outside this amendment.
+
+Every other module stays frozen, including `master_application_principal.py`, `stage12_grant_ledger.py`, `master_execution_integration.py`, `master_session_origin_boundary.py`, `master_routing.py`, `master_parallel_contracts.py`, native specialists, Terraform, CI, and deployment settings. Historical and Decision readiness gates stay the gates in B2. This amendment does not select `execute_historical_native`, `execute_sprint5_historical_athena`, `execute_decision_native`, or `execute_sprint4_decision_live`.
+
+### 19.3 Additive public interfaces
+
+Ownership of the future methods follows the modules in section 19.2. The planning-session methods own membership only. The ingress methods own one synthetic admission and one public `DENY` evaluation per call. None of these methods issues a grant, consumes a ledger attempt, or dispatches a specialist.
+
+`MasterPlanningSessionRegistry.associate_plan_invocations(self, record: MasterPlanningSessionRecord, invocations: tuple[MasterInvocationAuthorization, ...]) -> tuple[MasterInvocationAuthorization, ...]`
+
+Retain invocation objects that are already on the one retained plan. Return those retained objects in plan order, not caller order. The same object presented again is idempotent and does not create a second entry. An empty tuple raises `invalid_invocation_authorization` and does not clear membership. A string, a nested collection, or any object whose type is not `MasterInvocationAuthorization` raises `copied_invocation_identifier` for a string and `forged_invocation_rejected` otherwise. A copy or `from_dict` reconstruction with the same `invocation_id` raises `copied_invocation_identifier`. An invocation from another plan or session raises `wrong_invocation`. A substituted or deserialized plan fails through the existing `require_retained_plan` codes `reconstructed_plan_rejected`, `deserialized_plan_rejected`, and `forged_plan_rejected`. Membership length cannot exceed `len(plan.steps)`, which cannot exceed 4. A closed or invalidated session raises `session_closed` or `session_invalidated`. This method does not write `selected_invocation` and does not call `associate_invocation`.
+
+`MasterPlanningSessionRegistry.retained_plan_invocations(self, record: MasterPlanningSessionRecord) -> tuple[MasterInvocationAuthorization, ...]`
+
+Return the retained member objects in plan order. An empty result is an empty tuple, not a selected invocation. This method does not authenticate the caller and does not authorize execution.
+
+`NonproductionIngressPolicyPort.bind_retained_member(self, *, manifest: ServerOwnedGatewayManifest, event: object, host_identity: IndependentlyHostAuthenticatedIdentityInput, registry: MasterPlanningSessionRegistry, planning_record: MasterPlanningSessionRecord, invocation: MasterInvocationAuthorization, server: ServerPolicyInputs, evaluation_epoch: int, lambda_context: object | None = None, trusted: object | None = None, policy_step: MasterRouteStepPlan | None = None, policy_invocation: MasterInvocationAuthorization | None = None, envelope_overrides: Mapping[str, object] | None = None) -> NonproductionIdentityPolicyBinding`
+
+Bind one invocation that `retained_plan_invocations` already returned for this record. The invocation check is `is` against that retained object and against `step.invocation` on the retained plan. Do not call `associate_invocation` or `_selected_invocation`. An invocation that is on the plan but not yet retained raises `invocation_not_retained`. The returned binding uses the existing `NonproductionIdentityPolicyBinding` type: disposition `NONPRODUCTION`, `redeemable=False`, public policy decision `DENY`, `authority_origin=NOT_ESTABLISHED`, `execution_authority=DENIED`, and `production_authority=DENIED`. `present_again` on that binding still raises through the existing proof port.
+
+`Sprint3CIngressPrincipalPort.evaluate_retained_member` takes the same keyword arguments as `Sprint3CIngressPrincipalPort.evaluate` and returns `Sprint3CIngressPrincipalResult`. It calls `bind_retained_member` instead of `bind`. It keeps the existing closed-flag checks, the untrusted-event classification, and `present_again`.
+
+`Stage12IngressPrincipalPort.evaluate_retained_member` takes the same keyword arguments as `Stage12IngressPrincipalPort.evaluate` and returns `Stage12IngressPrincipalResult`. It keeps `_require_same_request`, browser-id and client-subject rejection, and the public `DENY` confirmation, then calls `Sprint3CIngressPrincipalPort.evaluate_retained_member`.
+
+Existing methods that stay unchanged, including their signatures and their current rejections:
+
+- `associate_invocation`
+- `selected_invocation`
+- `NonproductionIngressPolicyPort.bind`
+- `Sprint3CIngressPrincipalPort.evaluate`
+- `Stage12IngressPrincipalPort.evaluate`
+- `NonproductionPrincipalProofPort.admit`
+- `NonproductionPrincipalProofPort.present`
+- `NonproductionPrincipalProofPort.lifecycle`
+
+A second `associate_invocation` on one session still raises `multiple_invocations_rejected`. A second `bind` or `evaluate` for a different invocation still raises `wrong_invocation`.
+
+### 19.4 Security invariants
+
+#### Retained-plan identity
+
+Every retained invocation is the original Python object on the one retained `MasterRoutePlan`. Comparison uses `is`. Matching `invocation_id` text is not membership. Copied objects, reconstructed objects, foreign-session invocations, substituted plans, and caller-supplied invocation id strings are rejected with the codes in section 19.3. Retained membership is not production authentication, not a principal, and not a grant. `AUTHORIZED_PLAN` remains a bounded planning outcome. It is not execution permission.
+
+#### Independent per-step proof
+
+Each step that is allowed to execute requires its own sealed nonproduction admission. The admission has its own `proof_id` and its own synthetic `principal_ref`, minted by the existing `NonproductionPrincipalProofPort` on the port already held by the ingress object. The host constructs `IndependentlyHostAuthenticatedIdentityInput` inside the trusted test harness. An event field, a browser id, a client subject, or an extra caller argument does not choose the proof and does not mint authority.
+
+The proof port's replay set stays as it is. A repeated `proof_id` on that port raises `replayed_principal`. `present` consumes the descriptor by object identity. `present_again` rejects it. This amendment does not clear `_proofs` or `_consumed`, and it does not add a retry that reuses a consumed proof.
+
+These fields stay aligned with the original request and the gateway observation: `master_request_id`, `planning_session_id`, `correlation_id`, `application_request_time_utc`, issuer, audience, subject, scopes, route, and `gateway_request_id`. `gateway_request_id` must still match the event observation. `purpose` on that identity must equal that invocation's `purpose`. A second step uses a new `proof_id`. It does not use a new gateway request id to represent the same request.
+
+These fields are invocation-scoped: `proof_id`, `invocation_id`, `step_id`, `specialist_request_id`, `principal_ref`, grant idempotency key, grant nonce, attempt token, and fence epoch.
+
+#### Independent execution authority
+
+The future host calls the existing Agent B `consume_local_grant` once per admitted step. Each executable step has its own local-harness grant, grant nonce, idempotency key, ledger attempt, and fence. The ledger sort key remains `invocation_id#purpose`. A grant, a consumed attempt, a fence, or a read permission from one invocation is not presented for another. Replaying one invocation stays `REPLAYED` and does not open a second start.
+
+A planned step does not authorize itself. A completed prerequisite does not authorize its dependent. Dependency output is data. It is not a proof, a grant, or a dispatch permit.
+
+#### Dependency behavior
+
+The scheduler may retain a dependent invocation object before that step runs. Membership of that object is not a proof and is not a grant. The host must not call `evaluate_retained_member`, `bind_retained_member`, or `consume_local_grant` for a step until every step named by that step's `depends_on` has completed a native specialist run under this same retained plan. A failed, canceled, stale, expired, or readiness-stopped prerequisite blocks the dependent with no proof admission, no ledger consume, and no specialist call.
+
+Each specialist execution passes `selected_step_id` for that step and passes only that step's consumed authority. A call that omits `selected_step_id` while several authorities are present is not a legal use of this extension. The host must not dispatch every eligible step in one generic call merely because those authorities exist.
+
+#### Concurrency and invalidation
+
+Membership reads and writes use the existing `MasterPlanningSessionRegistry` lock. Distinct original plan members retained concurrently are both kept. Two retains of the same object leave one entry. The legacy `associate_invocation` race still has one winner and still rejects the second legacy call.
+
+The registry lock is not held during `admit`, `present`, `consume_local_grant`, or specialist `execute`. After proof admission returns, and again immediately before `consume_local_grant`, the host re-acquires the lock and checks all of the following: the session is `OPEN`, the plan object `is` the retained plan, and the invocation `is` still a retained member. If any check fails, the host does not return an actionable binding and does not consume a grant.
+
+If `admit` has already recorded the `proof_id` and a later check finds the session invalidated or closed, that proof stays consumed. The implementation must not remove it from the port to allow a retry. `_wipe` clears the new membership tuple together with `selected_invocation`. A closed or invalidated session produces no later binding.
+
+Cancellation and revocation stay on the existing ledger and orchestrator boundaries. `cancel_attempt` before dispatch makes that attempt's fence unreadable and blocks that attempt's read and specialist entry. `host_cancelled` is observed at the start of `Stage12SpecialistOrchestrator.execute`, before the selected step runs. Neither control interrupts `LiveOpsSpecialist.run` after that call has entered. This amendment does not claim atomic cancellation of an in-process specialist. A cancel, deadline, or stale fence discovered after entry fails the next fence check and blocks any dependent step. Cancelling one invocation does not cancel another invocation's fence.
+
+Both steps share the session deadline already stored on the retained plan. This amendment does not create a second deadline clock.
+
+### 19.5 Controls that remain unchanged
+
+These objects and flags stay at their current definitions and current forced values:
+
+- `InvocationSelectionBoundary`
+- `INVOCATION_SELECTION_LIMIT` of 1
+- `MasterExecutionInspection`, including `selected_invocation_count` of 0 or 1 and `multi_invocation_execution_supported=False`
+- `AUTHORIZED_MULTI_INVOCATION_EXECUTION_AVAILABLE` false
+- `multi_invocation_execution_available` false
+- Production grant issuers, including `issue_production_execution_grant`
+- Production principal issuance, including `issue_application_principal` and `issue_production_application_principal`
+- Production specialist dispatch and `invoke_specialist`
+- Production AWS reads and `open_production_scoped_read`
+- `MasterSourceAuthenticity.NOT_ESTABLISHED`
+- MA5 `claims_admitted=False`
+
+The future implementation must not report nonproduction multi-step execution by constructing `MasterExecutionInspection` or `InvocationSelectionBoundary` with a selection count above one, and it must not set `multi_invocation_execution_supported` or `AUTHORIZED_MULTI_INVOCATION_EXECUTION_AVAILABLE`. Those inspectors remain the legacy one-selection boundary. They are not evidence that this extension is authorized. A later reader who needs to show two offline Live Ops runs uses the Stage 12 multi-step result and the two native run objects, not those inspectors.
+
+`MasterRouteExecutionAuthority` stays `DENIED`. `enable_ai_query_route` stays false. `enable_invoke` stays false. A local-harness grant remains not a production grant.
+
+### 19.6 Tests the future implementation must add
+
+Add `tests/contracts/test_nonproduction_plan_invocation_membership.py`. Extend `tests/contracts/test_stage12_multistep_orchestration.py`. Do not delete, skip, or weaken existing `test_master_planning_session.py`, `test_sprint*.py`, `test_master*.py`, or `test_sprint3b2*.py` assertions. Those tests must still pass, including the legacy one-winner `associate_invocation` tests.
+
+Required cases:
+
+1. Two distinct invocation objects from the same retained plan are both retained by `is`. `selected_invocation` stays unset unless the legacy method was called.
+2. Two sealed admissions on one existing proof port have different `proof_id` values and different synthetic `principal_ref` values, and the same `master_request_id`, `planning_session_id`, `correlation_id`, and `gateway_request_id`.
+3. Two consumed attempts have different idempotency keys, grant nonces, attempt tokens, and fence epochs. Neither attempt is accepted for the other invocation.
+4. Reusing one `proof_id` raises `replayed_principal`. `present_again` rejects the first descriptor.
+5. Reusing one invocation replays the ledger attempt and does not dispatch again.
+6. A reconstructed invocation with the same id raises `copied_invocation_identifier`.
+7. An invocation from another planning session raises `wrong_invocation`.
+8. A reconstructed or substituted plan raises `reconstructed_plan_rejected` or `deserialized_plan_rejected`.
+9. Concurrent retains of two distinct plan members both succeed. Concurrent legacy `associate_invocation` calls still have one winner.
+10. Session invalidation clears membership. A proof consumed before that invalidation is observed stays consumed, and no actionable binding is returned.
+11. An expired or canceled second step does not read and does not run, and it does not consume the first step's fence.
+12. A failed prerequisite blocks the dependent with zero proof admissions, zero consumes, and zero specialist calls.
+13. `associate_invocation`, `bind`, and both existing `evaluate` methods still reject a second invocation. `run_nonproduction_live_ops` on a two-step plan still stops at `ingress_binds_one_selected_invocation`.
+14. Production issuance and dispatch stay `DENIED`. `issue_production_execution_grant()` still raises.
+15. MA4 and MA5 still reject unauthenticated aviation facts. `claims_admitted` stays false. `MasterSourceAuthenticity` stays `NOT_ESTABLISHED`. No count, verified zero, aircraft impact, or LOW risk is inferred.
+
+### 19.7 Acceptance criteria for the future implementation
+
+The acceptance plan is one retained Master plan with two Live Ops steps, an explicit dependency, at most one Decision step elsewhere in the suite, and no new specialist framework. Both steps execute through the existing native `LiveOpsSpecialist.run` path and the existing Stage 12 scoped-read adapter. `two_step_execution_completed` may be true only when both of those native runs actually completed. It is false when two grant objects exist, two steps were only scheduled, or the second step was blocked.
+
+Both completed steps have different invocation ids, `proof_id` values, synthetic principal handles, idempotency keys, grant nonces, consumed attempts, and fences. Each step independently passes the existing nonproduction identity check, public `DENY` policy, local-harness consume, ledger fence, deadline, cancellation, and allowlisted tool-read checks. The second step's proof is admitted and its grant is consumed only after the first step's native run has completed. Each dispatch passes that step's `selected_step_id` and that step's authority only.
+
+Both original evidence receipts are correlated to their own invocation objects under the same retained plan. Receipt and native-artifact checks use object identity. MA4 and MA5 still refuse unauthenticated aviation facts.
+
+Historical and Decision steps, if present, still stop at the existing readiness gates. A readiness stop is not a native completion and does not make `two_step_execution_completed` true.
+
+### 19.8 Unresolved limit that implementation must not paper over
+
+This amendment does not make Historical or Decision native execution available. B2 stays closed. It does not make a shared session deadline into a per-step deadline. It does not make in-process specialist cancellation atomic. An implementation that needs to raise `INVOCATION_SELECTION_LIMIT`, set `multi_invocation_execution_supported`, clear the proof replay set, or replace `associate_invocation` is outside this amendment and must be rejected.
