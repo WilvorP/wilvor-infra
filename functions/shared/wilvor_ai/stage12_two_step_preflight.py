@@ -878,17 +878,29 @@ def _probe_retained_member_ingress() -> tuple[bool, tuple[str, ...], str]:
 
 
 def _host_wires_retained_member_ingress() -> bool:
-    methods = (
-        Stage12IntegrationHost.run_nonproduction_multistep,
-        Stage12IntegrationHost._evaluate,
-        Stage12IntegrationHost._bind_ingress,
-        Stage12MultiStepCoordinator.present_invocation,
-    )
-    expected = {"evaluate_retained_member", "bind_retained_member"}
-    for method in methods:
-        if expected & _called_attributes(method):
-            return True
-    return False
+    """True when the multistep host actually calls retained-member admission.
+
+    The check follows same-module helpers reachable from
+    ``run_nonproduction_multistep``. A constant, the legacy ``evaluate``
+    path, and ``present_invocation`` do not count.
+    """
+
+    root = Stage12IntegrationHost.run_nonproduction_multistep
+    if not inspect.isfunction(root):
+        return False
+    called = set(_called_attributes(root))
+    seen = {id(root)}
+    pending = list(_same_module_helpers(root))
+    while pending:
+        helper = pending.pop()
+        if id(helper) in seen:
+            continue
+        seen.add(id(helper))
+        called.update(_called_attributes(helper))
+        pending.extend(_same_module_helpers(helper))
+    if "evaluate" in called and "evaluate_retained_member" not in called:
+        return False
+    return "evaluate_retained_member" in called
 
 
 def _class_function(cls: type, name: str) -> object | None:

@@ -1,14 +1,11 @@
 """Deterministic scheduler for one retained Stage 12 plan.
 
-The retained route may contain several steps. The planning session can
-seal only one invocation object. This module orders every step and
-records that limit. It does not issue a second grant, does not replace
-the retained plan, and does not treat ``AUTHORIZED_PLAN`` as dispatch
-permission.
-
-A later shared-contract change would have to let one session retain
-each plan step's invocation by object identity. Until that exists, a
-second step stays unauthorized.
+The retained route may contain several steps. Membership retains each
+original invocation object. It does not admit a proof, consume a grant,
+or dispatch a specialist. ``present_invocation`` stays on the legacy
+one-selection rule. A dependent step runs only after the host has
+recorded a completed native Live Ops run for every prerequisite.
+``AUTHORIZED_PLAN`` is not dispatch permission.
 """
 
 from __future__ import annotations
@@ -138,6 +135,29 @@ def _reject_cycles(dependencies: Mapping[str, tuple[str, ...]]) -> None:
 
     for step_id in dependencies:
         walk(step_id)
+
+
+def native_prerequisites_completed(
+    depends_on: tuple[str, ...],
+    states: Mapping[str, Stage12ScheduledStep],
+) -> bool:
+    """True only when every prerequisite completed a native Live Ops run.
+
+    A failed, canceled, stale, expired, or readiness-stopped step does not
+    satisfy a dependent. Membership of the dependent object is not a proof.
+    """
+
+    if not isinstance(depends_on, tuple):
+        _fail("invalid_depends_on")
+    for name in depends_on:
+        scheduled = states.get(name)
+        if (
+            scheduled is None
+            or scheduled.state is not Stage12StepRuntimeState.COMPLETED
+            or scheduled.native_live_ops_invoked is not True
+        ):
+            return False
+    return True
 
 
 def reject_duplicate_invocation_ids(invocation_ids: tuple[str, ...]) -> None:
@@ -289,6 +309,15 @@ class Stage12MultiStepCoordinator:
         retained = self.retained_plan(plan)
         return execution_order(tuple((step.step_id, step.depends_on) for step in retained.steps))
 
+    def retain_members(self, plan: object) -> tuple[MasterInvocationAuthorization, ...]:
+        """Retain every original plan member. This does not select or admit one."""
+
+        retained = self.retained_plan(plan)
+        return self._registry.associate_plan_invocations(
+            self._record,
+            tuple(step.invocation for step in retained.steps),
+        )
+
     def present_invocation(self, invocation: object) -> MasterInvocationAuthorization:
         """Use the session's real selection rule. A copy is not a step."""
 
@@ -304,6 +333,7 @@ __all__ = [
     "Stage12ScheduledStep",
     "Stage12StepRuntimeState",
     "execution_order",
+    "native_prerequisites_completed",
     "reject_duplicate_invocation_ids",
     "validate_plan_bounds",
 ]

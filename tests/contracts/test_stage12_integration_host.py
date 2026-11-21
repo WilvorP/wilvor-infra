@@ -506,7 +506,7 @@ def _context(**overrides: object) -> MasterPlanningContext:
     return MasterPlanningContext(**values)  # type: ignore[arg-type]
 
 
-def _host_identity(record) -> IndependentlyHostAuthenticatedIdentityInput:
+def _host_identity(record, *, proof_id: str = PROOF_ID) -> IndependentlyHostAuthenticatedIdentityInput:
     return IndependentlyHostAuthenticatedIdentityInput(
         issuer=ISSUER,
         audience=AUDIENCE,
@@ -522,7 +522,7 @@ def _host_identity(record) -> IndependentlyHostAuthenticatedIdentityInput:
         purpose=MasterPurpose.ANSWER,
         policy_revision=POLICY_REVISION,
         authorization_provenance=PROVENANCE,
-        proof_id=PROOF_ID,
+        proof_id=proof_id,
         issued_at_epoch=ISSUED_AT,
         not_before_epoch=NOT_BEFORE,
         expires_at_epoch=EXPIRES_AT,

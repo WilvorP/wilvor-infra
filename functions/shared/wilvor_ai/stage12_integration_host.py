@@ -24,10 +24,11 @@ specialist and then attach the receipt. Every other Live Ops tool is
 a typed refusal. The Agent A DENY path still performs no ledger write,
 no source read, and no specialist call.
 
-``run_nonproduction_multistep`` schedules one retained plan. The
-planning session can seal one invocation, so only that step can reach
-the existing specialist. Another step stays blocked. This is not
-production authority.
+``run_nonproduction_multistep`` retains every original plan member, then
+admits and consumes one independent nonproduction proof and local grant
+per ready step. A dependent step is not admitted until the prerequisite's
+native Live Ops run has completed. ``run_nonproduction_live_ops`` still
+binds one invocation. Neither path is production authority.
 """
 
 from __future__ import annotations
@@ -64,6 +65,7 @@ from wilvor_ai.master_gateway_runtime_boundary import current_disabled_route_man
 from wilvor_ai.master_planning_session import (
     MasterPlanningSessionRecord,
     MasterPlanningSessionRegistry,
+    MasterPlanningSessionState,
 )
 from wilvor_ai.master_read_resource_guard import (
     ReadOperation,
@@ -139,6 +141,7 @@ from wilvor_ai.stage12_multistep_orchestration import (
     Stage12MultiStepResult,
     Stage12ScheduledStep,
     Stage12StepRuntimeState,
+    native_prerequisites_completed,
 )
 from wilvor_ai.stage12_scoped_read import (
     PRODUCTION_STAGE12_SCOPED_READ_ENABLED,
@@ -159,6 +162,20 @@ STAGE12_INTEGRATION_HOST_SCHEMA_VERSION = "wilvor.ai.stage12.integration_host.v1
 SCOPED_READ_TO_NATIVE_TOOL_SEAM = "scoped_read_not_a_live_ops_tool_adapter"
 SCOPED_READ_EXECUTED_BY_NATIVE_TOOL = "scoped_read_executed_by_native_live_ops_tool"
 INGRESS_SINGLE_INVOCATION_SEAM = "ingress_binds_one_selected_invocation"
+_ADMISSION_STOPS = frozenset(
+    {
+        "replayed_principal",
+        "session_closed",
+        "session_invalidated",
+        "invocation_not_retained",
+        "copied_invocation_identifier",
+        "wrong_invocation",
+        "reconstructed_plan_rejected",
+        "deserialized_plan_rejected",
+        "forged_plan_rejected",
+        "forged_invocation_rejected",
+    }
+)
 SCOPED_READ_TO_NATIVE_TOOL_SEAM_DETAIL = (
     "The native Live Ops call did not execute Stage12ScopedRead. "
     "The host does not attach an independent receipt, and it does not "
@@ -189,6 +206,14 @@ def _observed_activity(runtime: object, read_client: object) -> tuple[int, int]:
         len(requests) if isinstance(requests, list) else 0,
         len(operations) if isinstance(operations, list) else 0,
     )
+
+
+def _fault_applies(enabled: bool, named_step_id: str | None, step_id: str) -> bool:
+    """Apply a run-wide fault, or only the named step when one is given."""
+
+    if named_step_id is not None:
+        return step_id == named_step_id
+    return enabled
 
 
 def _blocked_step(step: MasterRouteStepPlan, reason: str) -> Stage12ScheduledStep:
@@ -738,62 +763,72 @@ class Stage12IntegrationHost:
         cancel_before_execution: bool = False,
         execute_after_deadline: bool = False,
         decision_catalog: object | None = None,
+        stale_step_id: str | None = None,
+        cancel_step_id: str | None = None,
+        deadline_step_id: str | None = None,
     ) -> Stage12MultiStepResult:
-        """Schedule one retained plan and execute the one step ingress can seal.
+        """Run each ready retained member through its own nonproduction admission.
 
-        ``AUTHORIZED_PLAN`` is not dispatch permission. A dependent step
-        does not inherit the predecessor's grant, fence, or read. A step
-        the session cannot seal is not given a manufactured grant.
+        ``AUTHORIZED_PLAN`` is not dispatch permission. A dependent step is
+        not admitted, consumed, or dispatched until every prerequisite has
+        completed a native Live Ops run on this plan. A predecessor's proof,
+        grant, fence, and receipt are not reused.
         """
 
         if type(port) is not Stage12IngressPrincipalPort:
             _fail("nonproduction_seal_required")
         if live_ops_runtime is not None and not isinstance(live_ops_runtime, Sprint3CLiveOpsRuntimeInjection):
             _fail("model_origin_dispatch_rejected")
+        for named in (stale_step_id, cancel_step_id, deadline_step_id):
+            if named is not None and (not isinstance(named, str) or not named):
+                _fail("invalid_steps")
         coordinator = Stage12MultiStepCoordinator(self._registry, self._record)
         plan = coordinator.retained_plan(self._plan if submitted_plan is None else submitted_plan)
         if plan is not self._plan:
             _fail("reconstructed_plan_rejected")
         order = coordinator.order(plan)
+        coordinator.retain_members(plan)
         by_id = {step.step_id: step for step in plan.steps}
         states: dict[str, Stage12ScheduledStep] = {}
         sealed_attempts: list[Stage12SealedLocalAttempt] = []
         report: Stage12SpecialistOrchestrationReport | None = None
-        reads: tuple[Stage12ScopedReadResult, ...] = ()
-        adaptations: tuple[Stage12LiveOpsToolAdaptation, ...] = ()
-        reconciliations: tuple[Stage12EvidenceReconciliation, ...] = ()
+        collected_reads: list[Stage12ScopedReadResult] = []
+        collected_adaptations: list[Stage12LiveOpsToolAdaptation] = []
+        collected_reconciliations: list[Stage12EvidenceReconciliation] = []
         response: Stage12GroundedResponse | None = None
-        sealed_one = False
 
         def remember(step: MasterRouteStepPlan, scheduled: Stage12ScheduledStep) -> None:
             if scheduled.step_id != step.step_id or scheduled.invocation_id != step.invocation.invocation_id:
                 _fail("wrong_invocation")
             states[step.step_id] = scheduled
 
+        def stop(step: MasterRouteStepPlan, reason: str) -> None:
+            before = _observed_activity(live_ops_runtime, read_client)
+            remember(step, _blocked_step(step, reason))
+            if _observed_activity(live_ops_runtime, read_client) != before:
+                _fail("execution_not_granted")
+
         for step_id in order:
             step = by_id[step_id]
-            if any(states[dependency].state is not Stage12StepRuntimeState.COMPLETED for dependency in step.depends_on):
-                before = _observed_activity(live_ops_runtime, read_client)
-                remember(step, _blocked_step(step, "BLOCKED_DEPENDENCY"))
-                if _observed_activity(live_ops_runtime, read_client) != before:
-                    _fail("execution_not_granted")
+            if not native_prerequisites_completed(step.depends_on, states):
+                stop(step, "BLOCKED_DEPENDENCY")
                 continue
-            if sealed_one:
-                before = _observed_activity(live_ops_runtime, read_client)
-                try:
-                    self._evaluate(port, step, material)
-                except ContractValidationError as error:
-                    if not error.errors or error.errors[0] not in {
-                        "wrong_invocation",
-                        "multiple_invocations_rejected",
-                    }:
-                        raise
-                    remember(step, _blocked_step(step, "BLOCKED_AUTHORIZATION"))
-                    if _observed_activity(live_ops_runtime, read_client) != before:
-                        _fail("execution_not_granted")
-                    continue
-                _fail("multiple_invocations_unexpectedly_bound")
-            ingress = self._evaluate(port, step, material)
+            blocked = self._retained_member_ready(plan, step.invocation)
+            if blocked is not None:
+                stop(step, blocked)
+                continue
+            try:
+                ingress = self._evaluate_retained_member(port, step, material)
+            except ContractValidationError as error:
+                code = error.errors[0] if error.errors else "wrong_invocation"
+                if code not in _ADMISSION_STOPS:
+                    raise
+                stop(step, code)
+                continue
+            after_admission = self._retained_member_ready(plan, step.invocation)
+            if after_admission is not None:
+                stop(step, after_admission)
+                continue
             sealed = self._consume_step(
                 ingress,
                 step,
@@ -801,12 +836,11 @@ class Stage12IntegrationHost:
                 foreign_master_request_id=None,
                 foreign_planning_session_id=None,
             )
-            sealed_one = True
             sealed_attempts.append(sealed)
             if sealed.consume.disposition is not Stage12AttemptDisposition.NEWLY_CONSUMED:
                 remember(step, _scheduled_step(step, Stage12StepRuntimeState.FAILED, sealed.consume.disposition.value, sealed))
                 continue
-            if cancel_before_execution:
+            if _fault_applies(cancel_before_execution, cancel_step_id, step.step_id):
                 cancelled = self._boundary.cancel_attempt(
                     sealed.envelope,
                     owner_id=self._owner_id,
@@ -820,7 +854,7 @@ class Stage12IntegrationHost:
                     _fail("execution_not_granted")
                 remember(step, _scheduled_step(step, Stage12StepRuntimeState.CANCELED, "CANCELED", sealed))
                 continue
-            if present_stale_fence:
+            if _fault_applies(present_stale_fence, stale_step_id, step.step_id):
                 stopped = self._present_stale(
                     (sealed,),
                     _native_tool_seam(),
@@ -834,10 +868,10 @@ class Stage12IntegrationHost:
                     callsign_aircraft_ids,
                     selected_step_id=step.step_id,
                 )
-                reads = stopped.reads
+                collected_reads.extend(stopped.reads)
                 remember(step, _scheduled_step(step, Stage12StepRuntimeState.FAILED, "stale_fence", sealed))
                 continue
-            if execute_after_deadline:
+            if _fault_applies(execute_after_deadline, deadline_step_id, step.step_id):
                 stopped = self._present_expired(
                     (sealed,),
                     _native_tool_seam(),
@@ -852,7 +886,7 @@ class Stage12IntegrationHost:
                     callsign_aircraft_ids,
                     selected_step_id=step.step_id,
                 )
-                reads = stopped.reads
+                collected_reads.extend(stopped.reads)
                 remember(step, _scheduled_step(step, Stage12StepRuntimeState.FAILED, "deadline_expired", sealed))
                 continue
             other_reads = self._reads(
@@ -879,7 +913,7 @@ class Stage12IntegrationHost:
                 population_entity_ids,
                 callsign_aircraft_ids,
             )
-            report, _attempted, _native, failure = self._dispatch(
+            step_report, _attempted, _native, failure = self._dispatch(
                 (sealed,),
                 runtime,
                 decision_catalog,
@@ -887,21 +921,25 @@ class Stage12IntegrationHost:
                 stale=False,
                 selected_step_id=step.step_id,
             )
+            if step_report is not None:
+                report = step_report
             adaptations = () if tool_adapter is None else tool_adapter.adaptations
             reads = other_reads + tuple(item.read for item in adaptations if item.read is not None)
-            if failure is not None or report is None or len(report.steps) != 1:
+            collected_reads.extend(reads)
+            collected_adaptations.extend(adaptations)
+            if failure is not None or step_report is None or len(step_report.steps) != 1:
                 remember(
                     step,
                     _scheduled_step(step, Stage12StepRuntimeState.FAILED, failure or "specialist_not_invoked", sealed),
                 )
                 continue
-            outcome = report.steps[0]
+            outcome = step_report.steps[0]
             if outcome.step_id != step.step_id or outcome.invocation_id != step.invocation.invocation_id:
                 _fail("wrong_invocation")
-            reconciliations, response = self._join(
+            step_reconciliations, step_response = self._join(
                 (sealed,),
                 reads,
-                report,
+                step_report,
                 observation_utc,
                 evaluation_utc,
                 proposed_claims,
@@ -912,22 +950,38 @@ class Stage12IntegrationHost:
                 caller_verified_zero,
                 adaptations,
             )
+            collected_reconciliations.extend(step_reconciliations)
+            if step_response is not None:
+                response = step_response
             ran = outcome.live_ops is not None and outcome.live_ops.live_ops_run_invoked
             completed = outcome.disposition is Stage12StepDisposition.LIVE_OPS_INVOKED and outcome.failure_code is None
-            read_invoked = any(
-                item.read is not None and item.read.adapter_invoked and item.read.refusal is None
+            read_owned = any(
+                item.read is not None
+                and item.read.adapter_invoked
+                and item.read.refusal is None
+                and getattr(item.read.receipt, "invocation_id", None) == step.invocation.invocation_id
                 for item in adaptations
             )
+            reconciled = bool(step_reconciliations) and all(
+                item.invocation_ids == (step.invocation.invocation_id,)
+                and item.consumed_attempt is sealed.attempt
+                and (
+                    item.receipt is None
+                    or getattr(item.receipt, "invocation_id", None) == step.invocation.invocation_id
+                )
+                for item in step_reconciliations
+            )
+            genuine = completed and ran and read_owned and reconciled
             if outcome.disposition is Stage12StepDisposition.BLOCKED_HISTORICAL_READINESS:
                 state, reason = Stage12StepRuntimeState.UNAVAILABLE, "BLOCKED_HISTORICAL_READINESS"
             elif outcome.disposition is Stage12StepDisposition.BLOCKED_DECISION_TARGET:
                 state, reason = Stage12StepRuntimeState.UNAVAILABLE, "BLOCKED_DECISION_TARGET"
-            elif completed:
-                state, reason = Stage12StepRuntimeState.COMPLETED, None
             elif outcome.disposition is Stage12StepDisposition.LIVE_OPS_PROVIDER_FAILED:
                 state, reason = Stage12StepRuntimeState.FAILED, "LIVE_OPS_PROVIDER_FAILED"
+            elif genuine:
+                state, reason = Stage12StepRuntimeState.COMPLETED, None
             else:
-                state, reason = Stage12StepRuntimeState.FAILED, outcome.failure_code or outcome.disposition.value
+                state, reason = Stage12StepRuntimeState.FAILED, outcome.failure_code or "specialist_not_invoked"
             remember(
                 step,
                 _scheduled_step(
@@ -936,8 +990,8 @@ class Stage12IntegrationHost:
                     reason,
                     sealed,
                     specialist_invoked=ran,
-                    read_client_invoked=read_invoked,
-                    native_live_ops_invoked=completed and ran and read_invoked,
+                    read_client_invoked=read_owned,
+                    native_live_ops_invoked=genuine,
                 ),
             )
         if tuple(states) != order:
@@ -952,16 +1006,31 @@ class Stage12IntegrationHost:
         )
         distinct_grants = {item.grant_idempotency_key for item in completed_steps}
         distinct_invocations = {item.invocation_id for item in completed_steps}
+        if len(collected_reconciliations) >= 2:
+            evidence_inputs = tuple(
+                item
+                for reconciliation in collected_reconciliations
+                for item in reconciliation.corroboration_inputs
+            )
+            if provenance is not None:
+                selected_provenance = provenance
+            else:
+                selected_provenance = tuple(
+                    self._provenance(item, observation_utc, evaluation_utc)
+                    for item in collected_reads
+                    if item.refusal is None and item.receipt is not None
+                )
+            response = self._render(evidence_inputs, selected_provenance, proposed_claims)
         return Stage12MultiStepResult(
             schema_version=STAGE12_MULTISTEP_SCHEMA_VERSION,
             execution_order=order,
             steps=scheduled,
             shared_contract_blocker=SHARED_CONTRACT_BLOCKER,
             response=response,
-            reconciliations=reconciliations,
-            reads=reads,
+            reconciliations=tuple(collected_reconciliations),
+            reads=tuple(collected_reads),
             orchestration=report,
-            tool_adaptations=adaptations,
+            tool_adaptations=tuple(collected_adaptations),
             authorized_attempts=tuple(sealed_attempts),
             two_step_execution_completed=len(completed_steps) >= 2
             and len(distinct_grants) >= 2
@@ -1071,6 +1140,76 @@ class Stage12IntegrationHost:
         values["planning_record"] = self._record
         values["invocation"] = step.invocation
         result = port.evaluate(**values)
+        self._require_deny_handoff(result, step)
+        return result
+
+    def _evaluate_retained_member(
+        self,
+        port: Stage12IngressPrincipalPort,
+        step: MasterRouteStepPlan,
+        material: Mapping[str, object],
+    ) -> Stage12IngressPrincipalResult:
+        """Admit one retained member. Does not call legacy ``evaluate``."""
+
+        values = self._material_for_step(material, step)
+        values["registry"] = self._registry
+        values["planning_record"] = self._record
+        values["invocation"] = step.invocation
+        manifest = values["manifest"]
+        event = values["event"]
+        host_identity = values["host_identity"]
+        registry = values["registry"]
+        planning_record = values["planning_record"]
+        invocation = values["invocation"]
+        server = values["server"]
+        evaluation_epoch = values["evaluation_epoch"]
+        operator_controls = values.get("operator_controls")
+        lambda_context = values.get("lambda_context")
+        trusted = values.get("trusted")
+        claimed_principal = values.get("claimed_principal")
+        browser_ids = values.get("browser_ids")
+        client_subject = values.get("client_subject")
+        policy_step = values.get("policy_step")
+        policy_invocation = values.get("policy_invocation")
+        envelope_overrides = values.get("envelope_overrides")
+        result = port.evaluate_retained_member(
+            manifest=manifest,
+            event=event,
+            host_identity=host_identity,
+            registry=registry,
+            planning_record=planning_record,
+            invocation=invocation,
+            server=server,
+            evaluation_epoch=evaluation_epoch,
+            operator_controls=operator_controls,
+            lambda_context=lambda_context,
+            trusted=trusted,
+            claimed_principal=claimed_principal,
+            browser_ids=browser_ids,
+            client_subject=client_subject,
+            policy_step=policy_step,
+            policy_invocation=policy_invocation,
+            envelope_overrides=envelope_overrides,
+        )
+        self._require_deny_handoff(result, step)
+        return result
+
+    def _material_for_step(
+        self,
+        material: Mapping[str, object],
+        step: MasterRouteStepPlan,
+    ) -> dict[str, object]:
+        values = dict(material)
+        identities = values.pop("step_host_identities", None)
+        if isinstance(identities, Mapping) and step.step_id in identities:
+            values["host_identity"] = identities[step.step_id]
+        return values
+
+    def _require_deny_handoff(
+        self,
+        result: Stage12IngressPrincipalResult,
+        step: MasterRouteStepPlan,
+    ) -> None:
         handoff = result.agent_b_handoff()
         if handoff.policy_decision is not MasterRuntimePolicyDecision.DENY:
             _fail("production_policy_result_must_deny")
@@ -1079,7 +1218,28 @@ class Stage12IntegrationHost:
         if handoff.grant_eligible or handoff.execution_permitted or handoff.production_principal:
             _fail("policy_evaluation_is_not_a_permit")
         self._require_plan_identity(handoff, step)
-        return result
+
+    def _retained_member_ready(self, plan: MasterRoutePlan, invocation: object) -> str | None:
+        """Re-read session, plan, and membership. A failure is not a grant."""
+
+        try:
+            state = self._registry.state(self._record)
+        except ContractValidationError as error:
+            return error.errors[0] if error.errors else "invalid_session"
+        if state is not MasterPlanningSessionState.OPEN:
+            if state is MasterPlanningSessionState.CLOSED:
+                return "session_closed"
+            return "session_invalidated"
+        try:
+            retained_plan = self._registry.require_retained_plan(self._record, plan)
+            members = self._registry.retained_plan_invocations(self._record)
+        except ContractValidationError as error:
+            return error.errors[0] if error.errors else "invalid_session"
+        if retained_plan is not plan:
+            return "reconstructed_plan_rejected"
+        if not any(invocation is member for member in members):
+            return "invocation_not_retained"
+        return None
 
     def _require_plan_identity(
         self,

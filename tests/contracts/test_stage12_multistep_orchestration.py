@@ -1,8 +1,8 @@
-"""Safe multi-step scheduling over one retained Stage 12 plan.
+"""Multi-step scheduling over one retained Stage 12 plan.
 
-A blocked second step is not a successful two-step execution. The
-planning session can seal one invocation, and these tests keep that
-boundary.
+A shared proof does not authorize the dependent step. These tests keep
+that fail-closed boundary. Independent proofs are covered by the
+two-step execution tests.
 """
 
 from __future__ import annotations
@@ -147,7 +147,7 @@ def test_two_step_plan_executes_only_the_sealed_live_ops_step():
     assert first.native_live_ops_invoked is True
     assert first.read_client_invoked is True
     assert second.state is Stage12StepRuntimeState.BLOCKED
-    assert second.reason == "BLOCKED_AUTHORIZATION"
+    assert second.reason == "replayed_principal"
     assert second.specialist_invoked is False
     assert second.read_client_invoked is False
     assert second.grant_idempotency_key is None
@@ -238,7 +238,7 @@ def test_unauthorized_second_step_performs_no_read_and_no_specialist_call():
     provider = FakeProvider(_success_script())
     read_client = _aircraft_client()
     result = _run(host, port, provider, read_client)
-    assert result.steps[1].reason == "BLOCKED_AUTHORIZATION"
+    assert result.steps[1].reason == "replayed_principal"
     assert result.steps[1].specialist_invoked is False
     assert result.steps[1].read_client_invoked is False
     assert result.steps[1].native_live_ops_invoked is False
@@ -410,7 +410,7 @@ def test_plan_bounds_reject_five_steps_and_two_decisions():
     result = _run(host, port, FakeProvider(_success_script()), read_client)
     assert result.execution_order == ("live-1", "live-2", "live-3", "live-4")
     assert result.steps[0].state is Stage12StepRuntimeState.COMPLETED
-    assert result.steps[1].reason == "BLOCKED_AUTHORIZATION"
+    assert result.steps[1].reason == "replayed_principal"
     assert result.steps[2].reason == "BLOCKED_DEPENDENCY"
     assert result.steps[3].reason == "BLOCKED_DEPENDENCY"
     assert read_client.operations == ["get_item"]

@@ -1,8 +1,8 @@
-"""Preflight for a future two-step run. These tests do not execute that run.
+"""Preflight for a two-step candidate. These tests do not execute that run.
 
 A structurally valid pair can pass the retained-member ingress probe.
-The central host still seals one invocation, so execution stays blocked.
-Caller flags and method names are not admissions.
+The host wiring check reads the multistep call graph. This assessment
+still does not admit a proof, consume a grant, or dispatch a specialist.
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ def _status(assessment, code: str) -> str:
     return next(item.status.value for item in assessment.checks if item.code == code)
 
 
-def test_structural_two_step_candidate_stays_blocked_while_the_host_seals_one_invocation():
+def test_structural_two_step_candidate_stays_unexecuted_when_the_host_is_wired():
     registry, record, plan = _open_dependent()
     assessment = _assess(registry, record, plan)
     assert assessment.structural_checks_passed is True
@@ -88,7 +88,7 @@ def test_structural_two_step_candidate_stays_blocked_while_the_host_seals_one_in
     assert len(set(assessment.retained_invocation_ids)) == 2
     assert _retained_member_methods_are_independent() is True
     assert assessment.retained_member_ingress_behavior_ready is True
-    assert assessment.host_wires_retained_member_ingress is False
+    assert assessment.host_wires_retained_member_ingress is True
     assert assessment.integration_prerequisites_met is True
     assert assessment.two_step_execution_completed is False
     assert assessment.execution_blocked is True
@@ -102,7 +102,7 @@ def test_structural_two_step_candidate_stays_blocked_while_the_host_seals_one_in
     assert assessment.wired_live_ops_tool == "get_aircraft_operational_context"
     assert assessment.wired_resource_scope == "aircraft:GET_ITEM"
     assert "retained_member_ingress_behavior" not in assessment.blocker_codes
-    assert "host_still_seals_one_invocation" in assessment.blocker_codes
+    assert "host_still_seals_one_invocation" not in assessment.blocker_codes
     assert assessment.missing_interfaces == ()
     ingress = next(item for item in assessment.checks if item.code == "retained_member_ingress_behavior")
     assert ingress.status.value == "passed"
@@ -146,7 +146,7 @@ def test_caller_flags_do_not_make_the_candidate_ready():
     plain = _assess(plain_registry, plain_record, plain_plan)
     assert assessment.integration_prerequisites_met is plain.integration_prerequisites_met is True
     assert assessment.retained_member_ingress_behavior_ready is True
-    assert assessment.host_wires_retained_member_ingress is False
+    assert assessment.host_wires_retained_member_ingress is True
     assert assessment.two_step_execution_completed is False
     assert assessment.claims_admitted is False
     assert assessment.execution_blocked is True
