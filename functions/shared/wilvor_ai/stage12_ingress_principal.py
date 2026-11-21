@@ -70,6 +70,7 @@ from wilvor_ai.master_host_ingress_policy_integration import (
     NONPRODUCTION_BINDING_REDEEMABLE,
     PRODUCTION_INGRESS_INTEGRATION_AVAILABLE,
     NonproductionIdentityPolicyBinding,
+    _require_retained_member,
 )
 from wilvor_ai.master_planning_session import (
     MasterPlanningSessionRecord,
@@ -1026,6 +1027,102 @@ class Stage12IngressPrincipalPort:
         then ignored as authority. Production issuance stays closed.
         """
 
+        return self._evaluate(
+            self._inner.evaluate,
+            manifest=manifest,
+            event=event,
+            host_identity=host_identity,
+            registry=registry,
+            planning_record=planning_record,
+            invocation=invocation,
+            server=server,
+            evaluation_epoch=evaluation_epoch,
+            operator_controls=operator_controls,
+            lambda_context=lambda_context,
+            trusted=trusted,
+            claimed_principal=claimed_principal,
+            browser_ids=browser_ids,
+            client_subject=client_subject,
+            policy_step=policy_step,
+            policy_invocation=policy_invocation,
+            envelope_overrides=envelope_overrides,
+            retained=False,
+        )
+
+    def evaluate_retained_member(
+        self,
+        *,
+        manifest: object,
+        event: object,
+        host_identity: object,
+        registry: object,
+        planning_record: object,
+        invocation: object,
+        server: object,
+        evaluation_epoch: object,
+        operator_controls: object = None,
+        lambda_context: object = None,
+        trusted: object = None,
+        claimed_principal: object = None,
+        browser_ids: object = None,
+        client_subject: object = None,
+        policy_step: object = None,
+        policy_invocation: object = None,
+        envelope_overrides: object = None,
+    ) -> Stage12IngressPrincipalResult:
+        """Admit one retained plan member. Legacy ``evaluate`` stays one invocation.
+
+        Keeps the same-request, browser-id, client-subject, and public DENY
+        checks, then calls ``Sprint3CIngressPrincipalPort.evaluate_retained_member``.
+        """
+
+        return self._evaluate(
+            self._inner.evaluate_retained_member,
+            manifest=manifest,
+            event=event,
+            host_identity=host_identity,
+            registry=registry,
+            planning_record=planning_record,
+            invocation=invocation,
+            server=server,
+            evaluation_epoch=evaluation_epoch,
+            operator_controls=operator_controls,
+            lambda_context=lambda_context,
+            trusted=trusted,
+            claimed_principal=claimed_principal,
+            browser_ids=browser_ids,
+            client_subject=client_subject,
+            policy_step=policy_step,
+            policy_invocation=policy_invocation,
+            envelope_overrides=envelope_overrides,
+            retained=True,
+        )
+
+    def _evaluate(
+        self,
+        evaluate_member,
+        *,
+        manifest: object,
+        event: object,
+        host_identity: object,
+        registry: object,
+        planning_record: object,
+        invocation: object,
+        server: object,
+        evaluation_epoch: object,
+        operator_controls: object = None,
+        lambda_context: object = None,
+        trusted: object = None,
+        claimed_principal: object = None,
+        browser_ids: object = None,
+        client_subject: object = None,
+        policy_step: object = None,
+        policy_invocation: object = None,
+        envelope_overrides: object = None,
+        retained: bool,
+    ) -> Stage12IngressPrincipalResult:
+        """Shared Stage 12 checks. ``retained`` selects the membership gate."""
+
         _require_closed()
         if claimed_principal is not None:
             reject_claimed_principal(claimed_principal)
@@ -1039,6 +1136,8 @@ class Stage12IngressPrincipalPort:
         if operator_controls is not None and type(operator_controls) is dict:
             _fail("event_field_not_verified")
         _reject_browser_ids(browser_ids)
+        if retained:
+            _require_retained_member(registry, planning_record, invocation)
         _require_same_request(host, registry, planning_record, invocation)
         disabled_manifest = current_disabled_route_manifest(name_prefix=manifest.name_prefix)
         if disabled_manifest.enable_ai_query_route is not False:
@@ -1074,7 +1173,7 @@ class Stage12IngressPrincipalPort:
         )
         _require_identity_agreement(host, self._configuration, assessment)
         _reject_client_subject(client_subject, assessment.authorizer_claims.subject)
-        inner = self._inner.evaluate(
+        inner = evaluate_member(
             manifest=manifest,
             event=event,
             host_identity=host,
