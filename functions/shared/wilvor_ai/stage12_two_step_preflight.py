@@ -9,8 +9,11 @@ call ``consume_local_grant``, ``Stage12ScopedRead.execute``,
 Retained-member ingress is not invoked here either. Calling it for a
 dependent step would admit a proof before the prerequisite's native run,
 which section 19.4 forbids. The ingress check reads the methods that are
-actually defined on the shipping classes. A method name, a caller flag, or
-a function patched in from another module is not admission.
+actually defined on the shipping classes. A same-module helper that one of
+those methods actually calls is part of that method: the helper still has
+to reach the membership attribute, and a helper that calls the legacy
+selection path is not admission. A method name, a caller flag, or a
+function patched in from another module is not admission.
 """
 
 from __future__ import annotations
@@ -356,7 +359,9 @@ def retained_member_callable_is_independent(
     """True when ``candidate`` is a distinct method that calls the retained-member path.
 
     Equality with ``legacy``, a foreign ``__module__``, or a body that only
-    forwards to ``evaluate`` / ``bind`` is not independence.
+    forwards to ``evaluate`` / ``bind`` is not independence. Attribute calls
+    inside a same-module function or method that ``candidate`` actually calls
+    count. A helper that reaches a forbidden attribute is not independence.
     """
 
     if not inspect.isfunction(candidate) or not inspect.isfunction(legacy):
@@ -367,7 +372,9 @@ def retained_member_callable_is_independent(
         return False
     if _public_signature(candidate) != _public_signature(legacy):
         return False
-    called = _called_attributes(candidate)
+    called = set(_called_attributes(candidate))
+    for helper in _same_module_helpers(candidate):
+        called.update(_called_attributes(helper))
     if not required_attribute_calls.issubset(called):
         return False
     if called & set(forbidden_attribute_calls):
@@ -910,6 +917,71 @@ def _called_attributes(function: object) -> frozenset[str]:
     found: set[str] = set()
     _collect_called_attributes(function.__code__, found)
     return frozenset(found)
+
+
+def _called_global_names(code: CodeType) -> frozenset[str]:
+    found: set[str] = set()
+    _collect_called_globals(code, found)
+    return frozenset(found)
+
+
+def _collect_called_globals(code: CodeType, found: set[str]) -> None:
+    pending: str | None = None
+    for instruction in dis.get_instructions(code):
+        opname = instruction.opname
+        if opname == "LOAD_GLOBAL" and isinstance(instruction.argval, str):
+            pending = instruction.argval
+            continue
+        if opname.startswith("CALL") and opname != "CALL_INTRINSIC_1":
+            if pending is not None:
+                found.add(pending)
+            pending = None
+            continue
+        if opname in {"LOAD_METHOD", "LOAD_ATTR"} or opname.startswith("LOAD_ATTR"):
+            pending = None
+            continue
+        if opname in {"PUSH_NULL", "KW_NAMES", "PRECALL", "RESUME", "NOP", "CACHE", "COPY"} or opname.startswith(
+            "LOAD_"
+        ):
+            continue
+        pending = None
+    for constant in code.co_consts:
+        if isinstance(constant, CodeType):
+            _collect_called_globals(constant, found)
+
+
+def _same_module_helpers(function: object) -> tuple[object, ...]:
+    """Same-module callables this body invokes. One hop, not the import graph."""
+
+    if not inspect.isfunction(function):
+        return ()
+    module = inspect.getmodule(function)
+    if module is None:
+        return ()
+    helpers: list[object] = []
+    seen = {id(function)}
+
+    def add(target: object) -> None:
+        if isinstance(target, staticmethod | classmethod):
+            target = target.__func__
+        if not inspect.isfunction(target):
+            return
+        if getattr(target, "__module__", None) != function.__module__:
+            return
+        if id(target) in seen:
+            return
+        seen.add(id(target))
+        helpers.append(target)
+
+    for name in _called_global_names(function.__code__):
+        add(getattr(module, name, None))
+    qualname = getattr(function, "__qualname__", "")
+    owner_name = qualname.split(".", 1)[0] if "." in qualname else ""
+    owner = getattr(module, owner_name, None) if owner_name else None
+    if inspect.isclass(owner):
+        for name in _called_attributes(function):
+            add(inspect.getattr_static(owner, name, None))
+    return tuple(helpers)
 
 
 def _collect_called_attributes(code: CodeType, found: set[str]) -> None:

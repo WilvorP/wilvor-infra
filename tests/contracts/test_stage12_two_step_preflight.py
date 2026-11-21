@@ -1,7 +1,8 @@
 """Preflight for a future two-step run. These tests do not execute that run.
 
-A structurally valid pair stays blocked while retained-member ingress is
-absent. Caller flags and method names are not admissions.
+A structurally valid pair can pass the retained-member ingress probe.
+The central host still seals one invocation, so execution stays blocked.
+Caller flags and method names are not admissions.
 """
 
 from __future__ import annotations
@@ -13,7 +14,10 @@ import pytest
 from wilvor_ai.contracts import ContractValidationError
 from wilvor_ai.master_contracts import MasterInvocationAuthorization, MasterPurpose, MasterSpecialist
 from wilvor_ai.master_evidence_admission import MasterSourceAuthenticity
+from wilvor_ai.master_host_ingress_policy_integration import NonproductionIngressPolicyPort
 from wilvor_ai.master_routing import MasterRouteExecutionAuthority, MasterRoutePlan
+from wilvor_ai.sprint3c_ingress_principal import Sprint3CIngressPrincipalPort
+from wilvor_ai.stage12_ingress_principal import Stage12IngressPrincipalPort
 from wilvor_ai.master_session_origin_boundary import (
     AUTHORIZED_MULTI_INVOCATION_EXECUTION_AVAILABLE,
     INVOCATION_SELECTION_LIMIT,
@@ -70,7 +74,7 @@ def _status(assessment, code: str) -> str:
     return next(item.status.value for item in assessment.checks if item.code == code)
 
 
-def test_structural_two_step_candidate_stays_blocked_without_retained_member_ingress():
+def test_structural_two_step_candidate_stays_blocked_while_the_host_seals_one_invocation():
     registry, record, plan = _open_dependent()
     assessment = _assess(registry, record, plan)
     assert assessment.structural_checks_passed is True
@@ -82,9 +86,10 @@ def test_structural_two_step_candidate_stays_blocked_without_retained_member_ing
     assert retained[1] is plan.steps[1].invocation
     assert assessment.retained_invocation_ids == tuple(item.invocation_id for item in retained)
     assert len(set(assessment.retained_invocation_ids)) == 2
-    assert assessment.retained_member_ingress_behavior_ready is False
+    assert _retained_member_methods_are_independent() is True
+    assert assessment.retained_member_ingress_behavior_ready is True
     assert assessment.host_wires_retained_member_ingress is False
-    assert assessment.integration_prerequisites_met is False
+    assert assessment.integration_prerequisites_met is True
     assert assessment.two_step_execution_completed is False
     assert assessment.execution_blocked is True
     assert assessment.grants_issued == 0
@@ -96,12 +101,13 @@ def test_structural_two_step_candidate_stays_blocked_without_retained_member_ing
     assert assessment.source_authenticity is MasterSourceAuthenticity.NOT_ESTABLISHED
     assert assessment.wired_live_ops_tool == "get_aircraft_operational_context"
     assert assessment.wired_resource_scope == "aircraft:GET_ITEM"
-    assert "retained_member_ingress_behavior" in assessment.blocker_codes
+    assert "retained_member_ingress_behavior" not in assessment.blocker_codes
     assert "host_still_seals_one_invocation" in assessment.blocker_codes
-    assert assessment.missing_interfaces == (
-        "wilvor_ai.master_host_ingress_policy_integration.NonproductionIngressPolicyPort.bind_retained_member",
-        "wilvor_ai.sprint3c_ingress_principal.Sprint3CIngressPrincipalPort.evaluate_retained_member",
-        "wilvor_ai.stage12_ingress_principal.Stage12IngressPrincipalPort.evaluate_retained_member",
+    assert assessment.missing_interfaces == ()
+    ingress = next(item for item in assessment.checks if item.code == "retained_member_ingress_behavior")
+    assert ingress.status.value == "passed"
+    assert ingress.detail == (
+        "retained-member methods call the membership path and are not aliases of bind or evaluate"
     )
     assert _status(assessment, "approved_tool_resource_mapping") == "passed"
     assert _status(assessment, "separate_idempotency_nonce_fence") == "passed"
@@ -136,7 +142,11 @@ def test_caller_flags_do_not_make_the_candidate_ready():
         "ready",
         "two_step_execution_completed",
     )
-    assert assessment.integration_prerequisites_met is False
+    plain_registry, plain_record, plain_plan = _open_dependent()
+    plain = _assess(plain_registry, plain_record, plain_plan)
+    assert assessment.integration_prerequisites_met is plain.integration_prerequisites_met is True
+    assert assessment.retained_member_ingress_behavior_ready is True
+    assert assessment.host_wires_retained_member_ingress is False
     assert assessment.two_step_execution_completed is False
     assert assessment.claims_admitted is False
     assert assessment.execution_blocked is True
@@ -352,21 +362,63 @@ def test_method_name_and_forwarding_body_are_not_retained_member_ingress():
     ) is False
 
 
-def test_patching_a_method_name_onto_the_port_does_not_open_readiness():
-    from wilvor_ai.stage12_ingress_principal import Stage12IngressPrincipalPort
+_SELECTION_CALLS = frozenset(
+    {
+        "associate_invocation",
+        "_selected_invocation",
+        "consume_local_grant",
+        "execute",
+        "invoke_specialist",
+        "issue_production_execution_grant",
+        "issue_production_application_principal",
+    }
+)
 
+
+def _retained_member_methods_are_independent() -> bool:
+    """The three shipping methods reach the membership path and avoid legacy selection."""
+
+    bind_ok = retained_member_callable_is_independent(
+        NonproductionIngressPolicyPort.bind_retained_member,
+        legacy=NonproductionIngressPolicyPort.bind,
+        required_attribute_calls=frozenset({"retained_plan_invocations"}),
+        forbidden_attribute_calls=_SELECTION_CALLS | frozenset({"bind"}),
+        expected_module="wilvor_ai.master_host_ingress_policy_integration",
+    )
+    sprint_ok = retained_member_callable_is_independent(
+        Sprint3CIngressPrincipalPort.evaluate_retained_member,
+        legacy=Sprint3CIngressPrincipalPort.evaluate,
+        required_attribute_calls=frozenset({"bind_retained_member"}),
+        forbidden_attribute_calls=_SELECTION_CALLS | frozenset({"bind", "evaluate"}),
+        expected_module="wilvor_ai.sprint3c_ingress_principal",
+    )
+    stage_ok = retained_member_callable_is_independent(
+        Stage12IngressPrincipalPort.evaluate_retained_member,
+        legacy=Stage12IngressPrincipalPort.evaluate,
+        required_attribute_calls=frozenset({"evaluate_retained_member"}),
+        forbidden_attribute_calls=_SELECTION_CALLS | frozenset({"bind", "evaluate"}),
+        expected_module="wilvor_ai.stage12_ingress_principal",
+    )
+    return bind_ok is True and sprint_ok is True and stage_ok is True
+
+
+def test_patching_a_method_name_onto_the_port_does_not_open_readiness():
     def evaluate_retained_member(self, **_kwargs):
         return True
 
-    Stage12IngressPrincipalPort.evaluate_retained_member = evaluate_retained_member  # type: ignore[attr-defined]
+    original = Stage12IngressPrincipalPort.evaluate_retained_member
+    Stage12IngressPrincipalPort.evaluate_retained_member = evaluate_retained_member  # type: ignore[method-assign]
     try:
         registry, record, plan = _open_dependent()
         assessment = _assess(registry, record, plan)
         assert assessment.retained_member_ingress_behavior_ready is False
         assert assessment.integration_prerequisites_met is False
         assert assessment.two_step_execution_completed is False
+        assert assessment.missing_interfaces == (
+            "wilvor_ai.stage12_ingress_principal.Stage12IngressPrincipalPort.evaluate_retained_member",
+        )
     finally:
-        del Stage12IngressPrincipalPort.evaluate_retained_member
+        Stage12IngressPrincipalPort.evaluate_retained_member = original  # type: ignore[method-assign]
 
 
 def test_assessment_cannot_record_a_completed_two_step_run():
