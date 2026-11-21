@@ -893,6 +893,91 @@ class Sprint3CIngressPrincipalPort:
         unavailable, so access stays denied.
         """
 
+        return self._evaluate(
+            self._inner.bind,
+            manifest=manifest,
+            event=event,
+            host_identity=host_identity,
+            registry=registry,
+            planning_record=planning_record,
+            invocation=invocation,
+            server=server,
+            evaluation_epoch=evaluation_epoch,
+            operator_controls=operator_controls,
+            lambda_context=lambda_context,
+            trusted=trusted,
+            claimed_principal=claimed_principal,
+            policy_step=policy_step,
+            policy_invocation=policy_invocation,
+            envelope_overrides=envelope_overrides,
+        )
+
+    def evaluate_retained_member(
+        self,
+        *,
+        manifest: object,
+        event: object,
+        host_identity: object,
+        registry: object,
+        planning_record: object,
+        invocation: object,
+        server: object,
+        evaluation_epoch: object,
+        operator_controls: object = None,
+        lambda_context: object = None,
+        trusted: object = None,
+        claimed_principal: object = None,
+        policy_step: object = None,
+        policy_invocation: object = None,
+        envelope_overrides: object = None,
+    ) -> Sprint3CIngressPrincipalResult:
+        """Admit one retained plan member through the same closed checks.
+
+        Calls ``bind_retained_member`` instead of ``bind``. Does not select
+        a legacy invocation and does not clear the proof port.
+        """
+
+        return self._evaluate(
+            self._inner.bind_retained_member,
+            manifest=manifest,
+            event=event,
+            host_identity=host_identity,
+            registry=registry,
+            planning_record=planning_record,
+            invocation=invocation,
+            server=server,
+            evaluation_epoch=evaluation_epoch,
+            operator_controls=operator_controls,
+            lambda_context=lambda_context,
+            trusted=trusted,
+            claimed_principal=claimed_principal,
+            policy_step=policy_step,
+            policy_invocation=policy_invocation,
+            envelope_overrides=envelope_overrides,
+        )
+
+    def _evaluate(
+        self,
+        bind,
+        *,
+        manifest: object,
+        event: object,
+        host_identity: object,
+        registry: object,
+        planning_record: object,
+        invocation: object,
+        server: object,
+        evaluation_epoch: object,
+        operator_controls: object = None,
+        lambda_context: object = None,
+        trusted: object = None,
+        claimed_principal: object = None,
+        policy_step: object = None,
+        policy_invocation: object = None,
+        envelope_overrides: object = None,
+    ) -> Sprint3CIngressPrincipalResult:
+        """Shared closed-flag path. ``bind`` selects the admission method."""
+
         _require_closed()
         if claimed_principal is not None:
             reject_claimed_principal(claimed_principal)
@@ -929,7 +1014,7 @@ class Sprint3CIngressPrincipalPort:
             lambda_context=lambda_context,
             trusted=trusted,
         )
-        binding = self._inner.bind(
+        binding = bind(
             manifest=manifest,
             event=event,
             host_identity=host_identity,

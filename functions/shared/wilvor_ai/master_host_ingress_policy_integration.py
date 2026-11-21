@@ -28,7 +28,7 @@ turns this seam into production issuance.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
@@ -204,6 +204,91 @@ def _member_step(
     if len(matched) != 1:
         _fail("wrong_invocation")
     return matched[0]
+
+
+def _require_retained_member(
+    registry: object,
+    record: object,
+    invocation: object,
+) -> tuple[MasterRoutePlan, MasterRouteStepPlan, MasterInvocationAuthorization]:
+    """Return one original retained plan member. An id match is not membership.
+
+    This reads the registry and releases it before the caller admits a proof.
+    It does not call ``associate_invocation`` and does not select an invocation.
+    """
+
+    if type(registry) is not MasterPlanningSessionRegistry:
+        _fail("invalid_session")
+    if type(record) is not MasterPlanningSessionRecord:
+        _fail("invalid_session")
+    plan = registry.require_retained_plan(record, registry.plan_for(record))
+    retained = registry.retained_plan_invocations(record)
+    if isinstance(invocation, str):
+        _fail("copied_invocation_identifier")
+    if isinstance(invocation, (list, tuple, set, Mapping)) or (
+        type(invocation) is not MasterInvocationAuthorization
+    ):
+        _fail("forged_invocation_rejected")
+    on_plan = [step for step in plan.steps if step.invocation is invocation]
+    if len(on_plan) == 1 and any(item is invocation for item in retained):
+        return plan, on_plan[0], invocation
+    if on_plan:
+        _fail("invocation_not_retained")
+    if any(step.invocation.invocation_id == invocation.invocation_id for step in plan.steps):
+        _fail("copied_invocation_identifier")
+    _fail("wrong_invocation")
+    raise AssertionError("unreachable")
+
+
+def _revalidate_retained_member(
+    registry: MasterPlanningSessionRegistry,
+    record: MasterPlanningSessionRecord,
+    plan: MasterRoutePlan,
+    invocation: MasterInvocationAuthorization,
+) -> None:
+    """Fail closed after admission. Do not clear a proof that was recorded.
+
+    The registry lock is acquired only for this read. Closing or invalidating
+    the session does not revoke an operation that has already started, and
+    this check is not distributed cancellation.
+    """
+
+    retained_plan = registry.require_retained_plan(record, plan)
+    if retained_plan is not plan:
+        _fail("reconstructed_plan_rejected")
+    retained = registry.retained_plan_invocations(record)
+    if not any(item is invocation for item in retained):
+        _fail("invocation_not_retained")
+    if not any(step.invocation is invocation for step in retained_plan.steps):
+        _fail("wrong_invocation")
+
+
+def _require_retained_request_identity(
+    host_identity: IndependentlyHostAuthenticatedIdentityInput,
+    record: MasterPlanningSessionRecord,
+    context: object,
+    invocation: MasterInvocationAuthorization,
+) -> None:
+    """Keep the original request identities on this invocation's own proof."""
+
+    master_request_id = getattr(context, "master_request_id", None)
+    correlation_id = getattr(context, "correlation_id", None)
+    application_request_time_utc = getattr(context, "application_request_time_utc", None)
+    if host_identity.planning_session_id != record.session_id:
+        _fail("cross_session_principal")
+    if host_identity.master_request_id != master_request_id:
+        _fail("confused_deputy")
+    if host_identity.correlation_id != correlation_id:
+        _fail("confused_deputy")
+    if invocation.master_request_id != master_request_id:
+        _fail("confused_deputy")
+    if invocation.correlation_id != correlation_id:
+        _fail("confused_deputy")
+    if host_identity.purpose is not invocation.purpose:
+        _fail("purpose_mismatch")
+    if type(application_request_time_utc) is not str:
+        _fail("invalid_application_request_time")
+    _align_application_clock(host_identity, application_request_time_utc)
 
 
 def _align_manifest(
@@ -867,6 +952,289 @@ class NonproductionIngressPolicyPort:
             server_inputs=server,
             _seal=_BIND,
         )
+
+    def bind_retained_member(
+        self,
+        *,
+        manifest: object,
+        event: object,
+        host_identity: object,
+        registry: object,
+        planning_record: object,
+        invocation: object,
+        server: object,
+        evaluation_epoch: object,
+        lambda_context: object = None,
+        trusted: object = None,
+        policy_step: object = None,
+        policy_invocation: object = None,
+        envelope_overrides: Mapping[str, object] | None = None,
+    ) -> NonproductionIdentityPolicyBinding:
+        """Bind one invocation already retained on the original plan.
+
+        Does not call ``associate_invocation`` or ``_selected_invocation``.
+        The registry lock is not held across ``admit`` or ``present``. After
+        admission, membership and session usability are read again. A closed
+        or invalidated session fails closed and leaves the recorded proof
+        consumed. This is not distributed or atomic revocation of an
+        operation that has already started.
+        """
+
+        report, assessment, observation, context, opened_plan = self._prepare_ingress(
+            manifest=manifest,
+            event=event,
+            host_identity=host_identity,
+            registry=registry,
+            planning_record=planning_record,
+            invocation=invocation,
+            server=server,
+            evaluation_epoch=evaluation_epoch,
+            lambda_context=lambda_context,
+            trusted=trusted,
+            retained=True,
+        )
+        plan, member_step, member = _require_retained_member(
+            registry,
+            planning_record,
+            invocation,
+        )
+        if plan is not opened_plan:
+            _fail("reconstructed_plan_rejected")
+        _require_retained_request_identity(host_identity, planning_record, context, member)
+
+        def _recheck() -> None:
+            _revalidate_retained_member(registry, planning_record, plan, member)
+
+        return self._finish_binding(
+            host_identity=host_identity,
+            planning_record=planning_record,
+            invocation=member,
+            server=server,
+            evaluation_epoch=evaluation_epoch,
+            context=context,
+            plan=plan,
+            member_step=member_step,
+            report=report,
+            assessment=assessment,
+            observation=observation,
+            policy_step=policy_step,
+            policy_invocation=policy_invocation,
+            envelope_overrides=envelope_overrides,
+            revalidate=_recheck,
+        )
+
+    def _prepare_ingress(
+        self,
+        *,
+        manifest: object,
+        event: object,
+        host_identity: object,
+        registry: object,
+        planning_record: object,
+        invocation: object,
+        server: object,
+        evaluation_epoch: object,
+        lambda_context: object,
+        trusted: object,
+        retained: bool,
+    ):
+        """Classify ingress, then load the retained plan. Does not admit."""
+
+        _closed()
+        if type(manifest) is not ServerOwnedGatewayManifest:
+            _fail("manifest_not_server_owned")
+        if type(host_identity) is not IndependentlyHostAuthenticatedIdentityInput:
+            _fail("caller_built_identity_not_host_issued")
+        if type(registry) is not MasterPlanningSessionRegistry:
+            _fail("invalid_session")
+        if type(planning_record) is not MasterPlanningSessionRecord:
+            _fail("invalid_session")
+        if not retained and type(invocation) is not MasterInvocationAuthorization:
+            _fail("invalid_invocation_authorization")
+        if type(server) is not ServerPolicyInputs:
+            _fail("invalid_server_policy_inputs")
+        if type(evaluation_epoch) is not int:
+            _fail("invalid_evaluation_epoch")
+        _align_manifest(manifest, self._configuration)
+        report = assess_gateway_runtime_boundary(
+            manifest,
+            event,
+            lambda_context=lambda_context,
+            trusted=trusted,
+        )
+        assessment = assess_master_gateway_identity(
+            event,
+            self._configuration,
+            evaluation_epoch=evaluation_epoch,
+        )
+        observation = observe_untrusted_gateway_claims(assessment)
+        context = registry.context_for(planning_record)
+        plan = registry.require_retained_plan(
+            planning_record,
+            registry.plan_for(planning_record),
+        )
+        _align_application_clock(
+            host_identity,
+            context.application_request_time_utc,
+        )
+        return report, assessment, observation, context, plan
+
+    def _finish_binding(
+        self,
+        *,
+        host_identity: object,
+        planning_record: object,
+        invocation: object,
+        server: object,
+        evaluation_epoch: object,
+        context: object,
+        plan: object,
+        member_step: MasterRouteStepPlan,
+        report: object,
+        assessment: object,
+        observation: object,
+        policy_step: object,
+        policy_invocation: object,
+        envelope_overrides: Mapping[str, object] | None,
+        revalidate: Callable[[], None] | None,
+    ) -> NonproductionIdentityPolicyBinding:
+        """Admit, present, and evaluate policy. Revalidation runs only for retained members."""
+
+        if type(host_identity) is not IndependentlyHostAuthenticatedIdentityInput:
+            _fail("caller_built_identity_not_host_issued")
+        if type(planning_record) is not MasterPlanningSessionRecord:
+            _fail("invalid_session")
+        if type(invocation) is not MasterInvocationAuthorization:
+            _fail("invalid_invocation_authorization")
+        if type(server) is not ServerPolicyInputs:
+            _fail("invalid_server_policy_inputs")
+        if type(evaluation_epoch) is not int:
+            _fail("invalid_evaluation_epoch")
+        if type(member_step.invocation.specialist_request_id) is not str:
+            _fail("invalid_invocation_authorization")
+        if policy_step is None:
+            evaluated_step = member_step
+        else:
+            if type(policy_step) is not MasterRouteStepPlan:
+                _fail("invalid_route_step_plan")
+            evaluated_step = policy_step
+        if policy_invocation is None:
+            evaluated_invocation = evaluated_step.invocation
+        else:
+            if type(policy_invocation) is not MasterInvocationAuthorization:
+                _fail("invalid_invocation_authorization")
+            evaluated_invocation = policy_invocation
+        descriptor = self._proof.admit(
+            observation,
+            host_identity,
+            evaluation_epoch=evaluation_epoch,
+        )
+        self._proof.present(
+            descriptor,
+            evaluation_epoch=evaluation_epoch,
+            planning_session_id=planning_record.session_id,
+            master_request_id=context.master_request_id,
+            correlation_id=context.correlation_id,
+            purpose=invocation.purpose,
+            audience=self._configuration.audience,
+            route_key=self._configuration.route_key,
+            acting_subject=host_identity.subject,
+            gateway_request_id=observation.gateway_request_id,
+        )
+        if revalidate is not None:
+            revalidate()
+        consumed = self._proof.lifecycle(descriptor)
+        policy_session = retain_runtime_policy_session(context, plan)
+        envelope = _policy_envelope(
+            policy_session,
+            evaluated_step,
+            evaluated_invocation,
+            server,
+            envelope_overrides,
+        )
+        evaluation = evaluate_master_runtime_policy(
+            policy_session,
+            plan,
+            evaluated_step,
+            evaluated_invocation,
+            server,
+            envelope,
+        )
+        checklist = HostIngressProofChecklist()
+        binding = NonproductionIdentityPolicyBinding(
+            disposition=IngressBindingDisposition.NONPRODUCTION,
+            redeemable=False,
+            production_activation_available=False,
+            synthetic_principal_ref=descriptor.principal_ref,
+            principal_record_kind=descriptor.record_kind,
+            consumed_record_kind=consumed,
+            principal_provenance=descriptor.provenance_standing,
+            policy_decision=evaluation.decision,
+            policy_denial_reasons=evaluation.denial_reasons,
+            policy_authority_origin=evaluation.authority_origin,
+            policy_fingerprint=evaluation.policy_fingerprint,
+            policy_revision=POLICY_REVISION,
+            membership_established=evaluation.membership_established,
+            membership_is_authentication=False,
+            session_identifier_equality_is_proof=False,
+            session_membership_accepted_as_proof=False,
+            matching_identifier_accepted_as_proof=False,
+            structural_assessment_accepted_as_proof=False,
+            event_accepted_as_invocation_source=False,
+            lambda_context_accepted_as_proof=False,
+            authorization_header_accepted=False,
+            scope_edge_enforced=False,
+            aws_invoke_boundary_resolved=False,
+            issuance_controls_satisfied=False,
+            host_ingress_proof_standing=checklist.standing,
+            planning_session_id=descriptor.planning_session_id,
+            policy_session_id=policy_session.session_id,
+            master_request_id=descriptor.master_request_id,
+            original_step_id=member_step.step_id,
+            evaluated_step_id=evaluation.step_id,
+            invocation_id=evaluation.invocation_id,
+            specialist_request_id=member_step.invocation.specialist_request_id,
+            correlation_id=descriptor.correlation_id,
+            specialist=evaluation.specialist,
+            purpose=descriptor.purpose,
+            capability=evaluation.capability,
+            issuer=descriptor.issuer,
+            audience=descriptor.audience,
+            subject=descriptor.subject,
+            scopes=descriptor.scopes,
+            route_key=descriptor.route_key,
+            gateway_request_id=descriptor.scope.gateway_request_id,
+            proof_id=descriptor.proof_id,
+            authorization_provenance=descriptor.authorization_provenance,
+            identity_evaluated_at_epoch=assessment.evaluated_at_epoch,
+            principal_evaluated_at_epoch=descriptor.principal_evaluated_at_epoch,
+            application_request_time_utc=context.application_request_time_utc,
+            accepted_at_utc=evaluation.accepted_at_utc,
+            deadline_utc=evaluation.deadline_utc,
+            policy_evaluation_utc=evaluation.evaluation_utc,
+            configuration_decision=report.configuration_decision,
+            invocation_standing=report.invocation_standing,
+            rejected_invocation_proofs=report.rejected_proofs,
+            execution_authority=MasterRouteExecutionAuthority.DENIED,
+            production_authority=MasterProductionAuthority.DENIED,
+            source_authenticity=MasterSourceAuthenticity.NOT_ESTABLISHED,
+            request_coverage=MasterRequestCoverage.NOT_ESTABLISHED,
+            permit_issued=False,
+            deployment_review_checklist=report.deployment_review_checklist,
+            unmet_host_ingress_proofs=checklist.requirements,
+            unsatisfied_issuance_control_ids=ISSUANCE_CONTROL_IDS,
+            boundary_report=report,
+            identity_assessment=assessment,
+            observation=observation,
+            principal=descriptor,
+            policy_evaluation=evaluation,
+            policy_session=policy_session,
+            server_inputs=server,
+            _seal=_BIND,
+        )
+        if revalidate is not None:
+            revalidate()
+        return binding
 
     def present_again(self, binding: object) -> None:
         """Present the same admission a second time. The proof port rejects it."""
