@@ -12,6 +12,11 @@ Object identity of the retained handle and the retained plan is how this
 process checks membership. That check is not production authentication,
 source authenticity, or execution authority.
 
+``associate_plan_invocations`` retains original plan-member objects beside
+the legacy one-selection slot. That tuple is not a principal, a policy
+ALLOW, a grant, or a specialist dispatch. ``associate_invocation`` still
+selects at most one object.
+
 ``execution_authority`` stays ``DENIED``. Production authority stays
 ``DENIED``. Source authenticity stays ``NOT_ESTABLISHED``. A planning
 object cannot authorize execution. This module does not call specialists,
@@ -50,6 +55,7 @@ from wilvor_ai.master_contracts import (
 )
 from wilvor_ai.master_evidence_admission import MasterSourceAuthenticity
 from wilvor_ai.master_routing import (
+    MAX_ROUTE_STEPS,
     MasterPlanningContext,
     MasterRequestCoverage,
     MasterRouteDecision,
@@ -100,6 +106,7 @@ class _Retained:
         "proposal",
         "decision",
         "selected_invocation",
+        "plan_invocations",
         "state",
     )
 
@@ -115,6 +122,7 @@ class _Retained:
         self.proposal: MasterRouteProposal | None = proposal
         self.decision: MasterRouteDecision | None = decision
         self.selected_invocation: MasterInvocationAuthorization | None = None
+        self.plan_invocations: tuple[MasterInvocationAuthorization, ...] = ()
         self.state = MasterPlanningSessionState.OPEN
 
 
@@ -358,6 +366,66 @@ class MasterPlanningSessionRegistry:
                 raise ContractValidationError("copied_invocation_identifier")
             raise ContractValidationError("wrong_invocation")
 
+    def associate_plan_invocations(
+        self,
+        record: MasterPlanningSessionRecord,
+        invocations: tuple[MasterInvocationAuthorization, ...],
+    ) -> tuple[MasterInvocationAuthorization, ...]:
+        """Retain original plan-member objects. This does not select or authorize.
+
+        The legacy ``selected_invocation`` slot is left unchanged. An invalid
+        batch does not keep any of its new members.
+        """
+
+        with self._lock:
+            slot = self._require_usable(record)
+            decision = slot.decision
+            plan = None if decision is None else decision.plan
+            if (
+                decision is None
+                or decision.outcome is not MasterRouteOutcome.AUTHORIZED_PLAN
+                or plan is None
+            ):
+                raise ContractValidationError("invalid_session_state")
+            if len(plan.steps) > MAX_ROUTE_STEPS:
+                raise ContractValidationError("excessive_plan_size")
+            accepted = self._validate_plan_members(plan, invocations)
+            combined = list(slot.plan_invocations)
+            for item in accepted:
+                if not any(existing is item for existing in combined):
+                    combined.append(item)
+            if len(combined) > len(plan.steps) or len(combined) > MAX_ROUTE_STEPS:
+                raise ContractValidationError("excessive_plan_size")
+            ordered = tuple(
+                step.invocation
+                for step in plan.steps
+                if any(step.invocation is item for item in combined)
+            )
+            slot.plan_invocations = ordered
+            return ordered
+
+    def retained_plan_invocations(
+        self,
+        record: MasterPlanningSessionRecord,
+    ) -> tuple[MasterInvocationAuthorization, ...]:
+        """Return retained plan members in plan order. Missing members stay missing."""
+
+        with self._lock:
+            slot = self._require_usable(record)
+            decision = slot.decision
+            plan = None if decision is None else decision.plan
+            if (
+                decision is None
+                or decision.outcome is not MasterRouteOutcome.AUTHORIZED_PLAN
+                or plan is None
+            ):
+                raise ContractValidationError("invalid_session_state")
+            return tuple(
+                step.invocation
+                for step in plan.steps
+                if any(step.invocation is item for item in slot.plan_invocations)
+            )
+
     def selected_invocation(
         self,
         record: MasterPlanningSessionRecord,
@@ -383,6 +451,7 @@ class MasterPlanningSessionRegistry:
                 except ContractValidationError:
                     self._wipe(slot)
                     raise
+            slot.plan_invocations = ()
             slot.state = MasterPlanningSessionState.CLOSED
 
     def invalidate(self, record: MasterPlanningSessionRecord) -> None:
@@ -438,6 +507,7 @@ class MasterPlanningSessionRegistry:
         slot.proposal = None
         slot.decision = None
         slot.selected_invocation = None
+        slot.plan_invocations = ()
         slot.state = MasterPlanningSessionState.INVALIDATED
 
     @staticmethod
@@ -455,3 +525,31 @@ class MasterPlanningSessionRegistry:
             raise ContractValidationError(forged_code)
         if presented is not retained:
             raise ContractValidationError(reconstructed_code)
+
+    @staticmethod
+    def _validate_plan_members(
+        plan: MasterRoutePlan,
+        invocations: object,
+    ) -> tuple[MasterInvocationAuthorization, ...]:
+        if isinstance(invocations, str):
+            raise ContractValidationError("copied_invocation_identifier")
+        if type(invocations) is not tuple:
+            raise ContractValidationError("forged_invocation_rejected")
+        if not invocations:
+            raise ContractValidationError("invalid_invocation_authorization")
+        accepted: list[MasterInvocationAuthorization] = []
+        for invocation in invocations:
+            if isinstance(invocation, (list, tuple, set, Mapping)):
+                raise ContractValidationError("forged_invocation_rejected")
+            if isinstance(invocation, str):
+                raise ContractValidationError("copied_invocation_identifier")
+            if type(invocation) is not MasterInvocationAuthorization:
+                raise ContractValidationError("forged_invocation_rejected")
+            if any(step.invocation is invocation for step in plan.steps):
+                if not any(item is invocation for item in accepted):
+                    accepted.append(invocation)
+                continue
+            if any(step.invocation.invocation_id == invocation.invocation_id for step in plan.steps):
+                raise ContractValidationError("copied_invocation_identifier")
+            raise ContractValidationError("wrong_invocation")
+        return tuple(accepted)
