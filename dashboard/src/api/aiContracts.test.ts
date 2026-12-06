@@ -11,6 +11,9 @@ import {
 import {
   emptyEvidenceResult,
   evidenceDisplayResult,
+  hazardEnrichment,
+  hazardInvestigation,
+  localPreviewResult,
   testRequest,
   unavailableResult,
   unsupportedResult,
@@ -145,5 +148,55 @@ describe('Copilot session-query contract', () => {
     expect(result.evidence.every((item) => item.verifiedZeroMinted === false)).toBe(
       true,
     );
+  });
+
+  it('accepts a bounded hazard enrichment and rejects malformed preview data', () => {
+    const accepted = assertCopilotQueryResult(
+      localPreviewResult(testRequest(), {
+        hazardEnrichment: hazardEnrichment(),
+      }),
+    );
+    expect(accepted.developerPreview?.hazardEnrichment?.geometryStatus).toBe('NOT_EVALUATED');
+    expect(accepted.claimsAdmitted).toBe(false);
+
+    const malformed = localPreviewResult(testRequest(), {
+      hazardEnrichment: hazardEnrichment(),
+    });
+    const enrichment = malformed.developerPreview?.hazardEnrichment;
+    if (!enrichment) {
+      throw new Error('fixture missing enrichment');
+    }
+    expect(() =>
+      assertCopilotQueryResult({
+        ...malformed,
+        developerPreview: {
+          ...malformed.developerPreview!,
+          hazardEnrichment: {
+            ...enrichment,
+            geometryStatus: 'CONFIRMED',
+          },
+        },
+      } as never),
+    ).toThrow(CopilotContractError);
+
+    expect(() =>
+      assertCopilotQueryResult({
+        ...malformed,
+        developerPreview: {
+          ...malformed.developerPreview!,
+          hazardEnrichment: {
+            ...enrichment,
+            hazards: [
+              hazardInvestigation({
+                relationshipState: 'VERSION_MISMATCH',
+                currentness: 'NOT_EVALUATED',
+                attributesBelongToSelectedVersion: false,
+                productType: 'SIGMET',
+              }),
+            ],
+          },
+        },
+      }),
+    ).toThrow(/invalid_hazard_attributes/);
   });
 });

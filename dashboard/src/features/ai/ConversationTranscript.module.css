@@ -4,6 +4,7 @@
   gap: var(--wv-space-4);
   margin: 0;
   padding: 0;
+  min-width: 0;
   list-style: none;
 }
 
@@ -11,6 +12,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--wv-space-3);
+  min-width: 0;
+  max-width: 100%;
   padding: var(--wv-space-5);
   border: 1px solid var(--wv-border);
   border-radius: var(--wv-radius-md);
@@ -115,12 +118,133 @@
   background-color: var(--wv-surface-1);
 }
 
-.previewHeading {
+.previewNotice,
+.previewAuth {
   margin: 0;
-  font-size: var(--wv-text-2xs);
+  line-height: var(--wv-leading-normal);
+}
+
+.previewNotice {
+  padding: var(--wv-space-2) var(--wv-space-3);
+  font-size: var(--wv-text-xs);
   font-weight: var(--wv-weight-semibold);
-  letter-spacing: var(--wv-tracking-wide);
-  text-transform: uppercase;
+  color: var(--wv-text-primary);
+  background-color: var(--wv-accent-dim);
+  border: 1px solid color-mix(in srgb, var(--wv-accent) 45%, var(--wv-border));
+  border-radius: var(--wv-radius-xs);
+}
+
+.previewTitle {
+  margin: 0;
+  font-size: var(--wv-text-sm);
+  color: var(--wv-text-primary);
+}
+
+.previewFindings {
+  margin: 0;
+  font-size: var(--wv-text-sm);
+  line-height: var(--wv-leading-normal);
+  color: var(--wv-text-primary);
+  overflow-wrap: anywhere;
+  max-width: 72ch;
+}
+
+.previewAuth {
+  font-size: var(--wv-text-xs);
+  color: var(--wv-text-secondary);
+}
+
+.previewIdentity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wv-space-1);
+}
+
+.previewAge {
+  margin: 0;
+  font-size: var(--wv-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--wv-accent-strong);
+}
+
+.previewLead {
+  margin: 0;
+  max-width: 68ch;
+  font-size: var(--wv-text-sm);
+  line-height: var(--wv-leading-normal);
+  color: var(--wv-text-primary);
+}
+
+.previewCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: var(--wv-space-2);
+  margin: 0;
+  min-width: 0;
+}
+
+.previewCard {
+  min-width: 0;
+  padding: var(--wv-space-3);
+  background-color: var(--wv-surface-1);
+  border: 1px solid var(--wv-border);
+  border-radius: var(--wv-radius-xs);
+}
+
+.previewCard dd {
+  margin: var(--wv-space-1) 0 0;
+  font-size: var(--wv-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--wv-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.previewHazards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wv-space-3);
+}
+
+.previewHazard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wv-space-2);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--wv-space-3);
+  border: 1px solid var(--wv-border);
+  border-radius: var(--wv-radius-xs);
+  background-color: var(--wv-surface-1);
+}
+
+.previewHazardTitle {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--wv-text-sm);
+  font-weight: var(--wv-weight-semibold);
+  color: var(--wv-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.previewClocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--wv-space-2) var(--wv-space-4);
+  margin: 0;
+  min-width: 0;
+}
+
+.previewClocks dd {
+  margin: var(--wv-space-1) 0 0;
+  font-size: var(--wv-text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--wv-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.policyStatus {
+  margin: var(--wv-space-2) 0 0;
+  font-size: var(--wv-text-xs);
   color: var(--wv-text-secondary);
 }
 
@@ -152,16 +276,20 @@
 
 .previewEntityTitle {
   margin: 0;
-  font-size: var(--wv-text-sm);
+  min-width: 0;
+  font-size: var(--wv-text-md);
   font-weight: var(--wv-weight-semibold);
+  letter-spacing: 0.01em;
   color: var(--wv-text-primary);
+  overflow-wrap: anywhere;
 }
 
 .previewFields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.75rem), 1fr));
   gap: var(--wv-space-2) var(--wv-space-4);
   margin: 0;
+  min-width: 0;
 }
 
 .previewLayers {
@@ -172,6 +300,8 @@
 }
 
 .previewField dt,
+.previewCard dt,
+.previewClocks dt,
 .previewLayers dt {
   font-size: var(--wv-text-2xs);
   font-weight: var(--wv-weight-semibold);

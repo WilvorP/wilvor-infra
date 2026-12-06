@@ -8,11 +8,13 @@ import {
   assertCopilotQueryResult,
   LOCAL_DEV_PREVIEW_STANDING,
   MASTER_RESPONSE_STATUS_TEXT,
+  type CopilotQueryResult,
 } from '@/api/aiContracts';
 import { ApiError } from '@/api/errors';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
 import { CopilotPage } from './CopilotPage';
+import { kansasRegionPopulationFixture } from './regionPopulationFixture';
 import {
   AIRCRAFT_EVIDENCE,
   developerTool,
@@ -55,6 +57,52 @@ async function ask(text: string) {
 }
 
 describe('CopilotPage', () => {
+  it('shows an injected regional fixture without asking the Kansas question', () => {
+    const query = vi.fn(async (request) => unavailableResult(request));
+    renderCopilot(createInjectedCopilotQueryClient(query), '/copilot?fixture=region-population');
+
+    expect(screen.getByText(/Injected regional population fixture/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Regional investigation — Kansas (KS)' })).toBeInTheDocument();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('renders validated regional evidence from the Copilot client ahead of the fixture', async () => {
+    const query = vi.fn(async (request) => ({
+      ...unavailableResult(request),
+      regionPopulation: kansasRegionPopulationFixture(),
+    }));
+    renderCopilot(
+      createInjectedCopilotQueryClient(query),
+      '/copilot?fixture=region-population',
+    );
+
+    await ask(
+      'Which aircraft have recorded encounter candidates associated with the currently active SIGMETs in the Kansas region?',
+    );
+
+    await waitFor(() => {
+      expect(query).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText(/Injected regional population fixture/)).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Regional investigation — Kansas (KS)' })).toBeInTheDocument();
+    expect(screen.getByText('NOT_ESTABLISHED')).toBeInTheDocument();
+    expect(screen.getByText('NOT_EVALUATED')).toBeInTheDocument();
+  });
+
+  it('rejects a malformed regional payload instead of showing an empty population', async () => {
+    const query = vi.fn(async (request) => ({
+      ...unavailableResult(request),
+      regionPopulation: { presentation: 'REGION_POPULATION', modelAnswer: 'clear' },
+    } as unknown as CopilotQueryResult));
+    renderCopilot(createInjectedCopilotQueryClient(query));
+    await ask('Kansas region aircraft');
+
+    await waitFor(() => {
+      expect(screen.getAllByText('unknown_region_population_field').length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByRole('heading', { name: /Regional investigation/ })).not.toBeInTheDocument();
+  });
+
   it('keeps the disabled standing visible before any question is asked', () => {
     renderCopilot();
 
@@ -257,27 +305,25 @@ describe('CopilotPage', () => {
     await ask('What is stored for aircraft 407d6c?');
 
     await waitFor(() => {
-      expect(screen.getByText(/Stored aircraft 407d6c/)).toBeInTheDocument();
+      expect(screen.getByText(/Development observations — UAL407 \(407D6C\)/)).toBeInTheDocument();
     });
 
-    expect(
-      screen.getByText(MASTER_RESPONSE_STATUS_TEXT.INSUFFICIENT_EVIDENCE),
-    ).toBeInTheDocument();
-    expect(screen.getAllByText('37.62').length).toBeGreaterThan(0);
-    expect(screen.getByText(/11m 42s before the request/)).toBeInTheDocument();
-    expect(screen.getByText(/Stored freshness label: FRESH/)).toBeInTheDocument();
-    expect(screen.getByText(/0 returned candidate rows/)).toBeInTheDocument();
+    const details = screen
+      .getByText('Response policy and technical details')
+      .closest('details');
+    expect(details).toHaveTextContent(MASTER_RESPONSE_STATUS_TEXT.INSUFFICIENT_EVIDENCE);
+    expect(screen.getAllByText(/37\.62/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/11m 42s before the request/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Stored label: FRESH/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Zero encounter candidates were returned/)).toBeInTheDocument();
     expect(
       screen.getByText(/does not mean the aircraft is free from hazards/),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Source authenticity: not established/),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(/Claims admitted: no/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/Production authority: DENIED/)).toBeInTheDocument();
-    const details = screen
-      .getByText('Specialist verification and technical details')
-      .closest('details');
+    expect(details).toHaveTextContent('Claims admitted: no');
+    expect(details).toHaveTextContent('Production authority: DENIED');
     expect(details).not.toHaveAttribute('open');
     expect(details).toHaveTextContent('DIAGNOSTIC_NARRATIVE_ONLY');
     expect(screen.queryByText(/The aircraft is free from hazards/)).not.toBeInTheDocument();

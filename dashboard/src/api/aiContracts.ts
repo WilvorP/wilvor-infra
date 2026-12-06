@@ -14,6 +14,8 @@
  * Master, MA5, or Live Ops backend contracts.
  */
 
+import type { RegionPopulationView } from '@/features/ai/regionPopulationContract';
+
 export const COPILOT_SESSION_QUERY_SCHEMA =
   'wilvor.ai.copilot.session_query.v1' as const;
 
@@ -167,6 +169,34 @@ export interface CopilotQueryRequest {
   readonly selectorHints?: CopilotSelectorHints | null;
 }
 
+/**
+ * Developer-preview relationship copied from an enriched hazard card.
+ * It is not production evidence and it does not establish geometry.
+ */
+export interface CopilotEvidenceRelationship {
+  readonly encounterIds: readonly string[];
+  readonly productType: string | null;
+  readonly hazardType: string | null;
+  readonly severity: string | null;
+  readonly lifecycleStatus: string | null;
+  readonly validFromUtc: string | null;
+  readonly validToUtc: string | null;
+  readonly encounterSelectedSourceVersion: string | null;
+  readonly observedSourceVersion: string | null;
+  readonly relationshipState:
+    | 'VERSION_MATCHED'
+    | 'VERSION_MISMATCH'
+    | 'SOURCE_VERSION_MISSING'
+    | 'HAZARD_MISSING'
+    | 'IDENTITY_MISMATCH'
+    | 'READ_REFUSED'
+    | 'READ_UNAVAILABLE'
+    | 'NOT_EVALUATED';
+  readonly currentness: 'CURRENT' | 'NOT_CURRENT' | 'NOT_EVALUATED';
+  readonly geometryStatus: 'NOT_EVALUATED';
+  readonly attributesBelongToSelectedVersion: boolean;
+}
+
 export interface CopilotEvidenceItem {
   readonly entityKind: CopilotEvidenceEntityKind;
   readonly entityId: string;
@@ -190,6 +220,8 @@ export interface CopilotEvidenceItem {
   readonly hasMore: boolean;
   readonly pageEmpty: boolean;
   readonly verifiedZeroMinted: false;
+  /** Present only when a retrieved hazard card was projected. Not production evidence. */
+  readonly relationship?: CopilotEvidenceRelationship;
 }
 
 export interface CopilotQueryResult {
@@ -219,6 +251,11 @@ export interface CopilotQueryResult {
   readonly verifiedZeroMinted: false;
   /** Present only for the loopback developer preview. */
   readonly developerPreview?: CopilotDeveloperPreview;
+  /**
+   * Step 31 regional presentation. Absent means this was not a population
+   * investigation. A malformed value is rejected rather than dropped.
+   */
+  readonly regionPopulation?: RegionPopulationView;
 }
 
 export interface CopilotDeveloperPreview {
@@ -246,6 +283,59 @@ export interface CopilotDeveloperPreview {
   readonly partialEvidence: readonly string[];
   readonly toolErrors: readonly string[];
   readonly modelErrors: readonly string[];
+  /** Host-joined encounter candidates and hazard records. Local preview only. */
+  readonly hazardEnrichment?: CopilotHazardEnrichment;
+}
+
+export interface CopilotHazardEnrichment {
+  readonly candidateCount: number;
+  readonly returnedCandidateCount: number;
+  readonly distinctHazardCount: number;
+  readonly enrichedCount: number;
+  readonly omittedCount: number;
+  readonly omittedHazardIds: readonly string[];
+  readonly truncated: boolean;
+  readonly ambiguousCallsign: boolean;
+  readonly ambiguousHazard: boolean;
+  readonly ungroundedHazard: boolean;
+  readonly aircraftUnresolved: boolean;
+  readonly budgetExhausted: boolean;
+  readonly geometryStatus: 'NOT_EVALUATED';
+  readonly crossAircraftCandidateCount: number;
+  readonly aircraftId: string | null;
+  readonly hazards: readonly CopilotHazardInvestigation[];
+}
+
+export interface CopilotHazardInvestigation {
+  readonly encounterId: string;
+  readonly encounterIds: readonly string[];
+  readonly aircraftId: string;
+  readonly hazardId: string;
+  readonly encounterSelectedSourceVersion: string | null;
+  readonly observedSourceVersion: string | null;
+  readonly productType: string | null;
+  readonly hazardType: string | null;
+  readonly severity: string | null;
+  readonly lifecycleStatus: string | null;
+  readonly materializationStatus: string | null;
+  readonly validFromUtc: string | null;
+  readonly validToUtc: string | null;
+  readonly relationshipState:
+    | 'VERSION_MATCHED'
+    | 'VERSION_MISMATCH'
+    | 'SOURCE_VERSION_MISSING'
+    | 'HAZARD_MISSING'
+    | 'IDENTITY_MISMATCH'
+    | 'READ_REFUSED'
+    | 'READ_UNAVAILABLE'
+    | 'NOT_EVALUATED';
+  readonly currentness: 'CURRENT' | 'NOT_CURRENT' | 'NOT_EVALUATED';
+  readonly geometryStatus: 'NOT_EVALUATED';
+  readonly limitations: readonly string[];
+  readonly sourceTable: 'wilvor-dev-active-hazards';
+  readonly observationTimeUtc: string | null;
+  readonly evaluationTimeUtc: string | null;
+  readonly attributesBelongToSelectedVersion: boolean;
 }
 
 export interface CopilotDeveloperObservation {
@@ -262,9 +352,20 @@ export interface CopilotDeveloperToolResult {
   readonly aircraftId: string | null;
   readonly callsign: string | null;
   readonly positionTimeUtc: string | null;
+  /** Last-contact clock from the stored row, when the tool result included it. */
+  readonly lastContactUtc?: string | null;
+  /**
+   * Position age stored with the row at processing time.
+   * This is not the age against the application request clock.
+   */
+  readonly storedPositionAgeSeconds?: number | null;
   readonly freshnessStatus?: string | null;
   readonly observations?: readonly CopilotDeveloperObservation[];
   readonly encounterCandidateCount?: number | null;
+  /** Confirmed encounter rows. This is not the candidate count. */
+  readonly evaluatedEncounterCount?: number | null;
+  /** Candidates in operationally_unevaluated. Absence here is not zero candidates. */
+  readonly unevaluatedEncounterCount?: number | null;
   readonly asOfUtc: string | null;
   readonly sourceName: string;
   readonly limitations: readonly string[];
@@ -530,6 +631,62 @@ function assertEvidenceItem(item: CopilotEvidenceItem): void {
   }
 
   assertBooleanFalse(item.verifiedZeroMinted, 'verified_zero_not_inferred');
+
+  if (item.relationship !== undefined) {
+    assertEvidenceRelationship(item.relationship);
+  }
+}
+
+function assertEvidenceRelationship(value: CopilotEvidenceRelationship): void {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.encounterIds)) {
+    throw new CopilotContractError('invalid_evidence_relationship');
+  }
+  for (const encounterId of value.encounterIds) {
+    assertToken(encounterId, 'relationship_encounter_id');
+  }
+  for (const [field, entry] of [
+    ['productType', value.productType],
+    ['hazardType', value.hazardType],
+    ['severity', value.severity],
+    ['lifecycleStatus', value.lifecycleStatus],
+    ['encounterSelectedSourceVersion', value.encounterSelectedSourceVersion],
+    ['observedSourceVersion', value.observedSourceVersion],
+  ] as const) {
+    assertOptionalToken(entry, field);
+  }
+  for (const [field, entry] of [
+    ['validFromUtc', value.validFromUtc],
+    ['validToUtc', value.validToUtc],
+  ] as const) {
+    if (entry !== null) {
+      assertUtc(entry, field);
+    }
+  }
+  if (
+    value.relationshipState !== 'VERSION_MATCHED' &&
+    value.relationshipState !== 'VERSION_MISMATCH' &&
+    value.relationshipState !== 'SOURCE_VERSION_MISSING' &&
+    value.relationshipState !== 'HAZARD_MISSING' &&
+    value.relationshipState !== 'IDENTITY_MISMATCH' &&
+    value.relationshipState !== 'READ_REFUSED' &&
+    value.relationshipState !== 'READ_UNAVAILABLE' &&
+    value.relationshipState !== 'NOT_EVALUATED'
+  ) {
+    throw new CopilotContractError('invalid_relationship_state');
+  }
+  if (
+    value.currentness !== 'CURRENT' &&
+    value.currentness !== 'NOT_CURRENT' &&
+    value.currentness !== 'NOT_EVALUATED'
+  ) {
+    throw new CopilotContractError('invalid_currentness');
+  }
+  if (value.geometryStatus !== 'NOT_EVALUATED') {
+    throw new CopilotContractError('geometry_must_remain_not_evaluated');
+  }
+  if (typeof value.attributesBelongToSelectedVersion !== 'boolean') {
+    throw new CopilotContractError('invalid_attribute_version_flag');
+  }
 }
 
 export function assertCopilotQueryResult(
@@ -627,7 +784,264 @@ export function assertCopilotQueryResult(
     throw new CopilotContractError('developer_preview_not_allowed');
   }
 
+  const population = (result as { regionPopulation?: unknown }).regionPopulation;
+  if (population !== undefined) {
+    if (
+      regionPopulationValidator === null ||
+      population === null ||
+      typeof population !== 'object' ||
+      Array.isArray(population)
+    ) {
+      throw new CopilotContractError('invalid_region_population');
+    }
+    return {
+      ...result,
+      regionPopulation: regionPopulationValidator(population),
+    };
+  }
+
   return result;
+}
+
+let regionPopulationValidator: ((value: object) => RegionPopulationView) | null = null;
+
+/** Registered by the Step 31 presentation contract. A missing validator fails closed. */
+export function registerRegionPopulationValidator(
+  validator: (value: object) => RegionPopulationView,
+): void {
+  regionPopulationValidator = validator;
+}
+
+const HAZARD_ENRICHMENT_KEYS = [
+  'candidateCount',
+  'returnedCandidateCount',
+  'distinctHazardCount',
+  'enrichedCount',
+  'omittedCount',
+  'omittedHazardIds',
+  'truncated',
+  'ambiguousCallsign',
+  'ambiguousHazard',
+  'ungroundedHazard',
+  'aircraftUnresolved',
+  'budgetExhausted',
+  'geometryStatus',
+  'crossAircraftCandidateCount',
+  'aircraftId',
+  'hazards',
+] as const;
+
+const HAZARD_INVESTIGATION_KEYS = [
+  'encounterId',
+  'encounterIds',
+  'aircraftId',
+  'hazardId',
+  'encounterSelectedSourceVersion',
+  'observedSourceVersion',
+  'productType',
+  'hazardType',
+  'severity',
+  'lifecycleStatus',
+  'materializationStatus',
+  'validFromUtc',
+  'validToUtc',
+  'relationshipState',
+  'currentness',
+  'geometryStatus',
+  'limitations',
+  'sourceTable',
+  'observationTimeUtc',
+  'evaluationTimeUtc',
+  'attributesBelongToSelectedVersion',
+] as const;
+
+const HAZARD_RELATIONSHIPS = new Set([
+  'VERSION_MATCHED',
+  'VERSION_MISMATCH',
+  'SOURCE_VERSION_MISSING',
+  'HAZARD_MISSING',
+  'IDENTITY_MISMATCH',
+  'READ_REFUSED',
+  'READ_UNAVAILABLE',
+  'NOT_EVALUATED',
+]);
+
+const HAZARD_BASE_LIMITATIONS = [
+  'NOT_AN_ATOMIC_SNAPSHOT',
+  'GEOMETRY_NOT_EVALUATED',
+  'NOT_A_CONFIRMED_OPERATIONAL_IMPACT',
+];
+
+function assertExactKeys(value: object, keys: readonly string[], field: string): void {
+  const actual = Object.keys(value);
+  if (actual.length !== keys.length || keys.some((key) => !actual.includes(key))) {
+    throw new CopilotContractError(`invalid_${field}`);
+  }
+}
+
+function assertBoundedCount(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100) {
+    throw new CopilotContractError(`invalid_${field}`);
+  }
+  return value;
+}
+
+function assertBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== 'boolean') {
+    throw new CopilotContractError(`invalid_${field}`);
+  }
+  return value;
+}
+
+function assertNullableToken(value: unknown, field: string): string | null {
+  if (value === null) {
+    return null;
+  }
+  return assertToken(value, field);
+}
+
+function assertNullableUtc(value: unknown, field: string): string | null {
+  if (value === null) {
+    return null;
+  }
+  return assertUtc(value, field);
+}
+
+function assertHazardEnrichment(value: CopilotHazardEnrichment): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new CopilotContractError('invalid_hazard_enrichment');
+  }
+  assertExactKeys(value, HAZARD_ENRICHMENT_KEYS, 'hazard_enrichment');
+  const candidateCount = assertBoundedCount(value.candidateCount, 'hazard_candidate_count');
+  const returnedCount = assertBoundedCount(value.returnedCandidateCount, 'hazard_returned_count');
+  const distinctCount = assertBoundedCount(value.distinctHazardCount, 'hazard_distinct_count');
+  const enrichedCount = assertBoundedCount(value.enrichedCount, 'hazard_enriched_count');
+  const omittedCount = assertBoundedCount(value.omittedCount, 'hazard_omitted_count');
+  if (enrichedCount > 3 || candidateCount > returnedCount) {
+    throw new CopilotContractError('invalid_hazard_enrichment');
+  }
+  if (!Array.isArray(value.omittedHazardIds) || value.omittedHazardIds.length !== omittedCount) {
+    throw new CopilotContractError('invalid_hazard_omitted_ids');
+  }
+  for (const hazardId of value.omittedHazardIds) {
+    assertToken(hazardId, 'hazard_omitted_id');
+  }
+  assertBoolean(value.truncated, 'hazard_truncated');
+  assertBoolean(value.ambiguousCallsign, 'hazard_ambiguous_callsign');
+  assertBoolean(value.ambiguousHazard, 'hazard_ambiguous_hazard');
+  assertBoolean(value.ungroundedHazard, 'hazard_ungrounded');
+  assertBoolean(value.aircraftUnresolved, 'hazard_aircraft_unresolved');
+  assertBoolean(value.budgetExhausted, 'hazard_budget_exhausted');
+  if (value.geometryStatus !== 'NOT_EVALUATED') {
+    throw new CopilotContractError('invalid_hazard_geometry');
+  }
+  assertBoundedCount(value.crossAircraftCandidateCount, 'hazard_cross_aircraft_count');
+  assertNullableToken(value.aircraftId, 'hazard_aircraft_id');
+  if (!Array.isArray(value.hazards) || value.hazards.length !== enrichedCount) {
+    throw new CopilotContractError('invalid_hazard_enrichment');
+  }
+  if (distinctCount < enrichedCount) {
+    throw new CopilotContractError('invalid_hazard_enrichment');
+  }
+  for (const hazard of value.hazards) {
+    assertHazardInvestigation(hazard);
+  }
+}
+
+function assertHazardInvestigation(value: CopilotHazardInvestigation): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new CopilotContractError('invalid_hazard_investigation');
+  }
+  assertExactKeys(value, HAZARD_INVESTIGATION_KEYS, 'hazard_investigation');
+  const encounterId = assertToken(value.encounterId, 'hazard_encounter_id');
+  if (!Array.isArray(value.encounterIds) || value.encounterIds.length === 0 || value.encounterIds.length > 10) {
+    throw new CopilotContractError('invalid_hazard_encounter_ids');
+  }
+  for (const item of value.encounterIds) {
+    assertToken(item, 'hazard_encounter_id');
+  }
+  if (value.encounterIds[0] !== encounterId) {
+    throw new CopilotContractError('invalid_hazard_encounter_ids');
+  }
+  assertToken(value.aircraftId, 'hazard_aircraft_id');
+  assertToken(value.hazardId, 'hazard_id');
+  const selected = assertNullableToken(value.encounterSelectedSourceVersion, 'hazard_selected_version');
+  const observed = assertNullableToken(value.observedSourceVersion, 'hazard_observed_version');
+  const relationship = assertToken(value.relationshipState, 'hazard_relationship');
+  if (!HAZARD_RELATIONSHIPS.has(relationship)) {
+    throw new CopilotContractError('invalid_hazard_relationship');
+  }
+  const currentness = assertToken(value.currentness, 'hazard_currentness');
+  if (currentness !== 'CURRENT' && currentness !== 'NOT_CURRENT' && currentness !== 'NOT_EVALUATED') {
+    throw new CopilotContractError('invalid_hazard_currentness');
+  }
+  if (value.geometryStatus !== 'NOT_EVALUATED') {
+    throw new CopilotContractError('invalid_hazard_geometry');
+  }
+  if (value.sourceTable !== 'wilvor-dev-active-hazards') {
+    throw new CopilotContractError('invalid_hazard_source_table');
+  }
+  if (!Array.isArray(value.limitations) || value.limitations.length === 0 || value.limitations.length > 12) {
+    throw new CopilotContractError('invalid_hazard_limitations');
+  }
+  for (const limitation of value.limitations) {
+    assertToken(limitation, 'hazard_limitation');
+  }
+  for (const required of HAZARD_BASE_LIMITATIONS) {
+    if (!value.limitations.includes(required)) {
+      throw new CopilotContractError('invalid_hazard_limitations');
+    }
+  }
+  assertNullableUtc(value.observationTimeUtc, 'hazard_observation_time');
+  assertNullableUtc(value.evaluationTimeUtc, 'hazard_evaluation_time');
+  const matched = relationship === 'VERSION_MATCHED';
+  if (value.attributesBelongToSelectedVersion !== matched) {
+    throw new CopilotContractError('invalid_hazard_attributes');
+  }
+  const stored = [
+    value.productType,
+    value.hazardType,
+    value.severity,
+    value.lifecycleStatus,
+    value.materializationStatus,
+  ];
+  if (matched) {
+    if (selected === null || observed === null || selected !== observed) {
+      throw new CopilotContractError('invalid_hazard_version');
+    }
+    if (currentness === 'NOT_EVALUATED') {
+      throw new CopilotContractError('invalid_hazard_currentness');
+    }
+    for (const item of stored) {
+      assertNullableToken(item, 'hazard_stored_field');
+    }
+    assertNullableUtc(value.validFromUtc, 'hazard_valid_from');
+    assertNullableUtc(value.validToUtc, 'hazard_valid_to');
+    return;
+  }
+  if (currentness !== 'NOT_EVALUATED') {
+    throw new CopilotContractError('invalid_hazard_currentness');
+  }
+  for (const item of [...stored, value.validFromUtc, value.validToUtc]) {
+    if (item !== null) {
+      throw new CopilotContractError('invalid_hazard_attributes');
+    }
+  }
+  if (relationship === 'VERSION_MISMATCH' && (selected === null || observed === null || selected === observed)) {
+    throw new CopilotContractError('invalid_hazard_version');
+  }
+  if (relationship === 'SOURCE_VERSION_MISSING' && selected !== null) {
+    throw new CopilotContractError('invalid_hazard_version');
+  }
+  if (
+    (relationship === 'HAZARD_MISSING' ||
+      relationship === 'IDENTITY_MISMATCH' ||
+      relationship === 'READ_REFUSED' ||
+      relationship === 'READ_UNAVAILABLE') &&
+    observed !== null
+  ) {
+    throw new CopilotContractError('invalid_hazard_version');
+  }
 }
 
 function assertDeveloperPreview(preview: CopilotDeveloperPreview | undefined): void {
@@ -693,6 +1107,10 @@ function assertDeveloperPreview(preview: CopilotDeveloperPreview | undefined): v
     if (operation.bounded !== true || operation.provenance !== OPERATOR_AUTHENTICATED_DEV) {
       throw new CopilotContractError('developer_preview_not_production');
     }
+  }
+
+  if (preview.hazardEnrichment !== undefined) {
+    assertHazardEnrichment(preview.hazardEnrichment);
   }
 }
 

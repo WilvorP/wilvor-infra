@@ -10,6 +10,8 @@ import {
   type CopilotDeveloperPreview,
   type CopilotDeveloperToolResult,
   type CopilotEvidenceItem,
+  type CopilotHazardEnrichment,
+  type CopilotHazardInvestigation,
   type CopilotLimitationCode,
   type CopilotQueryRequest,
   type CopilotQueryResult,
@@ -291,6 +293,66 @@ export function developerPreview(
     partialEvidence: [],
     toolErrors: [],
     modelErrors: [],
+    ...overrides,
+  };
+}
+
+const HAZARD_BASE_LIMITATIONS = [
+  'NOT_AN_ATOMIC_SNAPSHOT',
+  'GEOMETRY_NOT_EVALUATED',
+  'NOT_A_CONFIRMED_OPERATIONAL_IMPACT',
+] as const;
+
+export function hazardInvestigation(
+  overrides: Partial<CopilotHazardInvestigation> = {},
+): CopilotHazardInvestigation {
+  return {
+    encounterId: 'enc-1',
+    encounterIds: ['enc-1'],
+    aircraftId: 'a1a89a',
+    hazardId: 'haz-1',
+    encounterSelectedSourceVersion: 'sv-1',
+    observedSourceVersion: 'sv-1',
+    productType: 'SIGMET',
+    hazardType: 'CONVECTIVE',
+    severity: 'MODERATE',
+    lifecycleStatus: 'ACTIVE',
+    materializationStatus: 'READY',
+    validFromUtc: '2026-11-07T18:00:00Z',
+    validToUtc: '2026-11-07T22:00:00Z',
+    relationshipState: 'VERSION_MATCHED',
+    currentness: 'CURRENT',
+    geometryStatus: 'NOT_EVALUATED',
+    limitations: [...HAZARD_BASE_LIMITATIONS],
+    sourceTable: 'wilvor-dev-active-hazards',
+    observationTimeUtc: '2026-11-07T17:30:00Z',
+    evaluationTimeUtc: '2026-11-07T18:00:05Z',
+    attributesBelongToSelectedVersion: true,
+    ...overrides,
+  };
+}
+
+export function hazardEnrichment(
+  overrides: Partial<CopilotHazardEnrichment> = {},
+): CopilotHazardEnrichment {
+  const hazards = overrides.hazards ?? [hazardInvestigation()];
+  return {
+    candidateCount: hazards.length,
+    returnedCandidateCount: hazards.length,
+    distinctHazardCount: hazards.length,
+    enrichedCount: hazards.length,
+    omittedCount: 0,
+    omittedHazardIds: [],
+    truncated: false,
+    ambiguousCallsign: false,
+    ambiguousHazard: false,
+    ungroundedHazard: false,
+    aircraftUnresolved: false,
+    budgetExhausted: false,
+    geometryStatus: 'NOT_EVALUATED',
+    crossAircraftCandidateCount: 0,
+    aircraftId: 'a1a89a',
+    hazards,
     ...overrides,
   };
 }

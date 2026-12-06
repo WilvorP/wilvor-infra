@@ -79,7 +79,7 @@ _UNSUPPORTED_SCHEMA_KEYWORDS = {
     "format",
     "oneOf",
 }
-_REJECTED_STEP_OPTIONALS = 11
+_REJECTED_STEP_OPTIONALS = 10
 
 
 class _Propose:
@@ -406,7 +406,7 @@ def test_messages_schema_stays_inside_anthropic_structured_output_limits():
     assert duplicated > ANTHROPIC_MAX_OPTIONAL_PARAMETERS
     assert optional <= ANTHROPIC_MAX_OPTIONAL_PARAMETERS
     assert unions <= ANTHROPIC_MAX_UNION_TYPED_PARAMETERS
-    assert optional == 12
+    assert optional == 11
     assert unions == 0
     assert ANTHROPIC_MAX_OPTIONAL_PARAMETERS == 24
     assert ANTHROPIC_MAX_UNION_TYPED_PARAMETERS == 16
@@ -510,6 +510,9 @@ def test_planning_instruction_states_exact_pair_and_synthesis_split():
     assert "Do not call AWS APIs" in text
     assert "Do not authorize tools" in text
     assert "route_kind LIVE_OPS_ANSWER" in text
+    assert "Omit needs_persisted_evidence" in text
+    assert "current operational state is not Decision-only persisted evidence" in text
+    assert "verified, hazard, severity, evidence, and source version" in text
     assert "Do not return UNSUPPORTED or REFUSAL for that question" in text
     assert "A route proposal is not an" in text
     system = build_master_planning_messages_kwargs(
@@ -517,6 +520,29 @@ def test_planning_instruction_states_exact_pair_and_synthesis_split():
         "claude-sonnet-4-6",
     )["system"]
     assert system == text
+
+
+def test_model_schema_cannot_mark_live_ops_as_persisted_evidence():
+    schema = _messages_schema()
+    step = _step_schema(schema)
+    assert "needs_persisted_evidence" not in step["properties"]
+    token = _route_token("LIVE_OPS", "ANSWER", LIVE.value)
+    marked = _model_payload(
+        _step_object(token, needs_persisted_evidence=True),
+        [_capability(LIVE.value)],
+    )
+    assert not _schema_accepts(schema, marked)
+    decoded_marked = decode_master_planning_json(marked)
+    assert decoded_marked["steps"][0]["needs_persisted_evidence"] is True
+    with pytest.raises(ContractValidationError, match="persisted_scope_requires_decision"):
+        MasterRouteProposal.from_dict({**decoded_marked, "user_text": TEXT})
+    omitted = _model_payload(_step_object(token), [_capability(LIVE.value)])
+    assert _schema_accepts(schema, omitted)
+    decoded = decode_master_planning_json(omitted)
+    proposal = MasterRouteProposal.from_dict({**decoded, "user_text": TEXT})
+    assert proposal.steps[0].needs_persisted_evidence is False
+    assert proposal.steps[0].temporal_intent is MasterRouteTemporalIntent.CURRENT
+    assert proposal.steps[0].specialist is MasterSpecialist.LIVE_OPS
 
 
 def _authorized_model_step(token: str, specialist: MasterSpecialist) -> dict[str, object]:

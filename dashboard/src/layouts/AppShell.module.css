@@ -10,4 +10,8 @@
   flex: 1 1 auto;
   min-height: 0;
   outline: none;
+  /* Pages that set height: 100% still fill this pane. A page that grows
+     past it scrolls here, instead of inside nested panels. */
+  overflow-x: hidden;
+  overflow-y: auto;
 }

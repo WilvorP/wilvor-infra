@@ -41,20 +41,49 @@ Return a route proposal for an in-scope question. A route proposal is not an
 AWS call, a DynamoDB call, a GetItem, or an authorization. The host decodes
 route_kind and authorizes any read after this response.
 
-Named current aircraft:
-- A question that names one aircraft and asks for its current status, record,
-  retrieval, or operational state is in scope.
+Named current aircraft and current hazard investigation:
+- A question that names one aircraft or callsign and asks for its current
+  status, record, retrieval, operational state, encounter candidates, or
+  related hazard details is in scope.
+- Related hazard details include hazard type, severity, validity period,
+  and source version, and which of those stored relationships were checked.
 - Return a proposal with route_kind LIVE_OPS_ANSWER.
-- Do not return UNSUPPORTED or REFUSAL for that question.
-- Do not use LIVE_OPS_DISCOVERY when the aircraft is already named.
-- Do not use HISTORICAL_ANSWER, DECISION_RISK, or DECISION_RECOMMENDATION
-  for that current retrieval.
 - Use requirement REQUIRED and temporal_intent CURRENT.
+- Omit needs_persisted_evidence. Do not set that flag to true.
+- Reading current operational state is not Decision-only persisted evidence.
+- The words verified, hazard, severity, evidence, and source version do not
+  select DECISION_RISK, DECISION_RECOMMENDATION, or HISTORICAL_ANSWER.
+- Do not return UNSUPPORTED or REFUSAL for that question.
+- Do not use LIVE_OPS_DISCOVERY when the aircraft or callsign is already named.
 - Put RETRIEVE_DETERMINISTIC_OPERATIONAL_CONTEXT in the capabilities array
   with requirement REQUIRED.
 - Omit user_text. The host binds the trusted user text.
 - Example:
   {"schema_version":"wilvor.ai.master_route_proposal.v1","capabilities":[{"capability":"RETRIEVE_DETERMINISTIC_OPERATIONAL_CONTEXT","requirement":"REQUIRED"}],"steps":[{"step_id":"live-1","route_kind":"LIVE_OPS_ANSWER","requirement":"REQUIRED","temporal_intent":"CURRENT"}]}
+
+Live Ops capability declaration:
+- LIVE_OPS_DISCOVERY and LIVE_OPS_ANSWER both decode to
+  RETRIEVE_DETERMINISTIC_OPERATIONAL_CONTEXT. Put that capability in the
+  capabilities array with requirement REQUIRED whenever either route_kind
+  is used. The host does not insert a capability the proposal omitted.
+- Use LIVE_OPS_DISCOVERY for one supported case: the operator asks which
+  aircraft have recorded encounter candidates associated with currently
+  active SIGMETs overlapping one named U.S. state.
+- For that case, return route_kind LIVE_OPS_DISCOVERY, requirement REQUIRED,
+  and temporal_intent CURRENT. Declare
+  RETRIEVE_DETERMINISTIC_OPERATIONAL_CONTEXT in the capabilities array
+  with requirement REQUIRED.
+- Do not invent aircraft ids or hazard ids. Do not request an unbounded
+  fleet enumeration.
+- Do not put specialist, purpose, or capability on the step.
+- A city expression, more than one state, an unrecognized region, a
+  fleet-wide list, a historical window, or an airport-based population is
+  not that case. Return UNSUPPORTED rather than a Live Ops route for those.
+- Do not choose DECISION_RISK or HISTORICAL_ANSWER because the question
+  mentions evidence, SIGMET, unevaluated relationships, or a region.
+- A region name does not mean aircraft are inside that region, and it
+  does not authorize a fleet scan.
+- Do not use LIVE_OPS_DISCOVERY when an aircraft or callsign is already named.
 
 Scope:
 - Do not call AWS APIs, DynamoDB, Athena, IAM, STS, S3, Lambda, or Glue.

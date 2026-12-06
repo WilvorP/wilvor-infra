@@ -95,7 +95,12 @@ def _step_schema(
     temporal_intent: dict[str, object],
     hints: dict[str, object],
 ) -> dict[str, object]:
-    """One step object. ``route_kind`` is the only executable combination."""
+    """One step object. ``route_kind`` is the only executable combination.
+
+    ``needs_persisted_evidence`` is not a model field. Current operational
+    reads default to false, and MasterProposedStep still rejects true unless
+    the decoded specialist is Decision.
+    """
 
     return {
         "type": "object",
@@ -110,7 +115,6 @@ def _step_schema(
             "historical_start_utc": string,
             "historical_end_utc": string,
             "hints": hints,
-            "needs_persisted_evidence": {"type": "boolean"},
         },
     }
 
@@ -143,9 +147,12 @@ def master_planning_json_schema() -> dict[str, object]:
 
     Each executable step carries one ``route_kind`` from
     ``EXECUTABLE_ROUTE_KIND_TABLE``. The host decodes that token into
-    specialist, purpose, and capability. Synthesis capabilities stay on the
-    proposal ``capabilities`` array and are not route kinds. ``user_text``
-    stays host-owned. ``authorize_route`` remains the authorization step.
+    specialist, purpose, and capability. Decoding does not add that
+    capability to the proposal ``capabilities`` array. ``authorize_route``
+    rejects the plan when the decoded capability was not declared.
+    Synthesis capabilities stay on the proposal array and are not route
+    kinds. ``user_text`` stays host-owned. ``authorize_route`` remains the
+    authorization step.
     """
 
     string = {"type": "string"}

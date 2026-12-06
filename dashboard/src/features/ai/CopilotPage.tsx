@@ -12,6 +12,7 @@ import { CopilotComposer } from './CopilotComposer';
 import { CopilotStatusBanner } from './CopilotStatusBanner';
 import { ConversationTranscript, type CopilotHistoryTurn } from './ConversationTranscript';
 import { EvidencePanel } from './EvidencePanel';
+import { kansasRegionPopulationFixture } from './regionPopulationFixture';
 import {
   buildCopilotQueryRequest,
   createCopilotRequestIdentity,
@@ -162,7 +163,7 @@ export function CopilotPage({
       </header>
 
       <div className={styles.body}>
-        <Panel title="Conversation" flush className={styles.conversation}>
+        <Panel title="Conversation" flush layout="document" className={styles.conversation}>
           <div className={styles.conversationBody}>
             <div className={styles.transcript}>
               <ConversationTranscript turns={turns} pending={pending} />
@@ -203,9 +204,28 @@ export function CopilotPage({
         <Panel
           title="Evidence"
           meta={latestResult ? latestResult.state : 'idle'}
+          layout="document"
           className={styles.evidence}
         >
-          <EvidencePanel result={latestResult} />
+          {import.meta.env.DEV &&
+          searchParams.get('fixture') === 'region-population' &&
+          latestResult === null ? (
+            <Notice>
+              Injected regional population fixture. This is not a live Copilot read
+              and it does not run the Kansas question.
+            </Notice>
+          ) : null}
+          <EvidencePanel
+            result={latestResult}
+            population={
+              latestResult?.regionPopulation ??
+              (import.meta.env.DEV &&
+              searchParams.get('fixture') === 'region-population' &&
+              latestResult === null
+                ? kansasRegionPopulationFixture()
+                : null)
+            }
+          />
         </Panel>
       </div>
     </div>

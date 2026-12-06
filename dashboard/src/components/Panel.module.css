@@ -52,3 +52,22 @@
   min-height: 0;
   flex: 1 1 auto;
 }
+
+/* Opt-in for pages that scroll as a document. Other panels stay fill-and-scroll. */
+.panelDocument {
+  height: auto;
+  min-height: auto;
+  /* Clip to the radius without becoming a scroll container. */
+  overflow: clip;
+}
+
+.bodyDocument,
+.bodyFlushDocument {
+  overflow: visible;
+  flex: 0 0 auto;
+  min-height: auto;
+}
+
+.bodyDocument {
+  padding: var(--wv-space-5);
+}

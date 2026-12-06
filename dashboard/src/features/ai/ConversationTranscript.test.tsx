@@ -69,18 +69,23 @@ describe('ConversationTranscript', () => {
     );
 
     const assistant = document.querySelector('[data-role="assistant"]');
-    expect(assistant?.querySelector('p')?.textContent).toBe(
+    expect(assistant?.querySelector('p')?.textContent).toMatch(
+      /Developer-preview observations only/,
+    );
+    expect(assistant?.querySelector('p')?.textContent).not.toBe(
       MASTER_RESPONSE_STATUS_TEXT.INSUFFICIENT_EVIDENCE,
     );
     expect(screen.getByTestId('copilot-developer-preview')).toBeInTheDocument();
-    expect(screen.getByText(/Stored aircraft 407d6c/)).toBeInTheDocument();
-    expect(screen.getByText('Latitude')).toBeInTheDocument();
-    expect(screen.getByText('37.62')).toBeInTheDocument();
+    expect(screen.getByText(/Development observations — UAL407 \(407D6C\)/)).toBeInTheDocument();
+    expect(screen.getByText(/approximately 35,000 ft/)).toBeInTheDocument();
+    expect(screen.getByText(/37\.62, -122\.38/)).toBeInTheDocument();
     const details = screen
-      .getByText('Specialist verification and technical details')
+      .getByText('Response policy and technical details')
       .closest('details');
     expect(details).not.toHaveAttribute('open');
+    expect(details).toHaveTextContent(MASTER_RESPONSE_STATUS_TEXT.INSUFFICIENT_EVIDENCE);
     expect(details).toHaveTextContent('DIAGNOSTIC_NARRATIVE_ONLY');
+    expect(details).toHaveTextContent('Latitude: 37.62');
   });
 
   it('does not render developer observations for a non-preview result', () => {

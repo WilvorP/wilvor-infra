@@ -92,7 +92,7 @@ resource "aws_lambda_function" "aircraft_current_state_writer" {
   source_code_hash = filebase64sha256("${path.root}/../../functions/aircraft_current_state_writer/dist/aircraft_current_state_writer.zip")
 
   timeout     = 30
-  memory_size = 128
+  memory_size = 512
 
   environment {
     variables = {

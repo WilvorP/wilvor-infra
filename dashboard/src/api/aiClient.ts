@@ -12,6 +12,7 @@ import {
   type CopilotQueryResult,
   type CopilotRouteStanding,
 } from './aiContracts';
+import '@/features/ai/regionPopulationContract';
 
 /**
  * Reviewed Copilot query client.

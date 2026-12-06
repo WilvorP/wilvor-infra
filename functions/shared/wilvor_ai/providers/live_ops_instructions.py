@@ -546,8 +546,11 @@ Not-current aircraft context:
 - A not-current row is retained evidence. It is not current operational status.
 
 Current aircraft context:
+- A six-character hexadecimal ICAO24 written as an aircraft id is not a callsign. Call get_aircraft_operational_context with that lowercase id. Do not call find_aircraft_by_callsign for it.
 - After get_aircraft_operational_context, you may call search_current_encounters once with that same aircraft_id.
-- Then return FINAL_CLAIMS. Do not request another tool on the last turn.
+- Do not repeat a completed tool call with the same normalized arguments.
+- After that encounter query, stop. Do not call get_hazard_operational_context, do not search again, and do not call find_aircraft_by_callsign. Return FINAL_CLAIMS.
+- Do not request another tool on the last turn.
 - An empty encounter page is not safety and is not proof that no hazard exists.
 - Do not call search_current_hazards or search_current_impacts unless the user supplied a region or a hazard id.
 

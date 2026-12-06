@@ -296,6 +296,9 @@ class LiveOpsSpecialist:
             if blocked is not None:
                 return blocked
             if failure is not None:
+                status, reason = failure
+                if status is LiveOpsRunStatus.BUDGET_EXHAUSTED:
+                    return _budget(request, context, reason)
                 return _provider_result(request, context, failure)
             if not isinstance(decision, LiveOpsModelDecision):
                 return _provider_result(
@@ -382,7 +385,9 @@ def _complete(
         return None, (LiveOpsRunStatus.PROVIDER_FAILED, _provider_reason(exc.kind))
     except ContractValidationError:
         return None, (LiveOpsRunStatus.PROVIDER_FAILED, LiveOpsFailureReason.MALFORMED_OUTPUT)
-    except Exception:
+    except Exception as exc:
+        if getattr(exc, "code", None) == "anthropic_call_budget_exceeded":
+            return None, (LiveOpsRunStatus.BUDGET_EXHAUSTED, LiveOpsFailureReason.MODEL_TURNS)
         return None, (LiveOpsRunStatus.PROVIDER_FAILED, LiveOpsFailureReason.TRANSPORT_OR_API)
 
 

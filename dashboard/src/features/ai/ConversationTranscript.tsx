@@ -36,25 +36,30 @@ export function ConversationTranscript({
 
   return (
     <ol className={styles.list} data-testid="copilot-transcript">
-      {turns.map((turn) => (
-        <li
-          key={turn.id}
-          className={`${styles.turn} ${styles[turn.role]}`}
-          data-role={turn.role}
-        >
-          <header className={styles.turnHeader}>
-            <span className={styles.role}>
-              {turn.role === 'user' ? 'Operator' : 'Copilot'}
-            </span>
-            {turn.result ? (
-              <StatusPill presentation={presentCopilotState(turn.result.state)} />
-            ) : null}
-          </header>
-          <p className={styles.text}>{turn.text}</p>
-          {turn.result ? <AssistantMeta result={turn.result} /> : null}
-          {turn.result ? <LocalDevPreviewAnswer result={turn.result} /> : null}
-        </li>
-      ))}
+      {turns.map((turn) => {
+        const localPreview = turn.result?.standing.transport === 'LOCAL_DEV_PREVIEW'
+          && turn.result.developerPreview != null;
+
+        return (
+          <li
+            key={turn.id}
+            className={`${styles.turn} ${styles[turn.role]}`}
+            data-role={turn.role}
+          >
+            <header className={styles.turnHeader}>
+              <span className={styles.role}>
+                {turn.role === 'user' ? 'Operator' : 'Copilot'}
+              </span>
+              {turn.result && !localPreview ? (
+                <StatusPill presentation={presentCopilotState(turn.result.state)} />
+              ) : null}
+            </header>
+            {localPreview ? null : <p className={styles.text}>{turn.text}</p>}
+            {turn.result && !localPreview ? <AssistantMeta result={turn.result} /> : null}
+            {turn.result ? <LocalDevPreviewAnswer result={turn.result} /> : null}
+          </li>
+        );
+      })}
       {pending ? (
         <li className={styles.pending}>
           <LoadingState label="Waiting for a Copilot response" />
